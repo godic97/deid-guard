@@ -14,7 +14,7 @@ import {
   textsOf,
   touchesState,
   withTexts,
-} from './content.ts'
+} from './content'
 
 type EngineResult = Record<string, any>
 type Decision = { column: string; action: string; [key: string]: unknown }
@@ -167,7 +167,7 @@ export const register: Register = (on, options) => {
     } catch (err) {
       engineReady = false
       $.ui.status('deid-guard: ENGINE UNAVAILABLE, nothing is scrubbed')
-      $.ui.toast(failure('data', err).replace('so it was not read ', '') + ` Check that "${python ?? '$DEID_GUARD_PYTHON (default python3)'}" runs Python 3.9+.`, {
+      $.ui.toast(failure('data', err).replace('so it was not read ', '') + ` Check that "${python ?? '$DEID_GUARD_PYTHON (default python3)'}" runs Python 3.8+.`, {
         timeoutMs: 15_000,
       })
     }
@@ -221,10 +221,11 @@ export const register: Register = (on, options) => {
     if (typeof text !== 'string' || text.includes(e.old_string)) return next(e)
     const restored = await engine($, ['restore'], { texts: [e.old_string, ...tokens] })
     const [oldString, ...originals] = restored.texts as string[]
-    if (!text.includes(oldString)) return next(e)
+    if (typeof oldString !== 'string' || !text.includes(oldString)) return next(e)
     let newString = e.new_string
     tokens.forEach((token, i) => {
-      newString = newString.split(token).join(originals[i])
+      const original = originals[i]
+      if (typeof original === 'string') newString = newString.split(token).join(original)
     })
     return next({ ...e, old_string: oldString, new_string: newString })
   }).catch(($, e, next) => next(e))

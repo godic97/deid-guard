@@ -41,7 +41,7 @@ Every conversation row (prompts, tool results) ──session.append──▶ eng
 ## Requirements
 
 - Claude Code **2.1.290 or later** (mods and `prompt.mention`). Tested with 2.1.295.
-- Python **3.9 or later**. The engine uses only the standard library, so nothing needs `pip install`.
+- Python **3.8 or later**. The engine uses only the standard library, so nothing needs `pip install`. On an older Python the engine says which version it found, and deid-guard stays closed (see Limits).
 - Detection and transformation run locally. No external API or LLM is called.
 
 ## Install

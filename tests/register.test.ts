@@ -9,12 +9,13 @@ function fakeEngine(on: On, handlers: Record<string, Handler>): Call[] {
   const calls: Call[] = []
   on('session.root', () => ({ value: '/p' }))
   on('process.run', ($, e) => {
-    const [, , cmd, maybeArg] = e.argv
+    const [, , cmd = '', maybeArg] = e.argv
     const arg = maybeArg === '--root' ? undefined : maybeArg
     const input = e.init?.stdin ? JSON.parse(e.init.stdin) : undefined
     calls.push({ cmd, arg, input })
     const out = handlers[cmd]?.(arg, input) ?? { ok: true }
-    return { value: { exitCode: 'error' in out ? 1 : 0, stdout: JSON.stringify(out), stderr: '' } }
+    const stdout = JSON.stringify(out)
+    return { value: { exitCode: 'error' in out ? 1 : 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   return calls
 }
@@ -36,7 +37,7 @@ describe('reading data files', () => {
 
   test('a link to a data file is guarded as the data file', async ($, on) => {
     const calls = fakeEngine(on, { guard: () => ({ status: 'pending', read_path: '/p/.deid/cards/a.csv.md' }) })
-    on('fs.stat', () => ({ value: { kind: 'file', size: 10, isLink: true, realPath: '/p/data/a.csv' } }))
+    on('fs.stat', () => ({ value: { kind: 'file', size: 10, mtimeMs: 0, isLink: true, realPath: '/p/data/a.csv' } }))
     let readPath = ''
     on('tool.call', { tool: 'Read' }, ($, e) => {
       readPath = e.file_path
@@ -158,7 +159,12 @@ describe('conversation rows', () => {
       stored = e.message.content
       return next(e)
     })
-    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: '홍길동 내원' }] } })
+    await $.session.append({
+      message: { type: 'user', content: [{ type: 'text', text: '홍길동 내원' }] },
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'Bash' },
+      uuid: 'row-1',
+    })
     expect(stored).toEqual([{ type: 'text', text: 'NAME_000001 내원' }])
   })
 
@@ -169,7 +175,12 @@ describe('conversation rows', () => {
       stored = e.message.content
       return next(e)
     })
-    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: '홍길동 내원' }] } })
+    await $.session.append({
+      message: { type: 'user', content: [{ type: 'text', text: '홍길동 내원' }] },
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'Bash' },
+      uuid: 'row-1',
+    })
     expect(JSON.stringify(stored)).not.toContain('홍길동')
     expect(JSON.stringify(stored)).toContain('withheld')
   })
@@ -201,6 +212,33 @@ describe('editing', () => {
     await $.tool.call({ tool: 'Edit', file_path: '/p/c.yml', old_string: 'name: NAME_000001', new_string: 'name: NAME_000001 (kr)' })
     expect(edit.old_string).toBe('name: 홍길동')
     expect(edit.new_string).toBe('name: 홍길동 (kr)')
+  })
+
+  test('a token the engine sends no original for stays a token', async ($, on) => {
+    // The engine answers old_string and the first token only.
+    fakeEngine(on, { restore: (_, input) => ({ texts: (input?.texts ?? []).slice(0, 2).map(t => t.replace('NAME_000001', '홍길동')) }) })
+    on('fs.read', () => ({ value: 'name: 홍길동 ID_000007\n' }))
+    let edit: { old_string?: string; new_string?: string } = {}
+    on('tool.call', { tool: 'Edit' }, ($, e) => {
+      edit = e
+      return { result: 'ok' }
+    })
+    await $.tool.call({ tool: 'Edit', file_path: '/p/c.yml', old_string: 'name: NAME_000001 ID_000007', new_string: 'x NAME_000001 ID_000007' })
+    expect(edit.old_string).toBe('name: 홍길동 ID_000007')
+    expect(edit.new_string).toBe('x 홍길동 ID_000007')
+  })
+
+  test('nothing is restored when the engine answers no text', async ($, on) => {
+    fakeEngine(on, { restore: () => ({ texts: [] }) })
+    on('fs.read', () => ({ value: 'name: 홍길동\n' }))
+    let edit: { old_string?: string; new_string?: string } = {}
+    on('tool.call', { tool: 'Edit' }, ($, e) => {
+      edit = e
+      return { result: 'ok' }
+    })
+    await $.tool.call({ tool: 'Edit', file_path: '/p/c.yml', old_string: 'name: NAME_000001', new_string: 'name: NAME_000001 (kr)' })
+    expect(edit.old_string).toBe('name: NAME_000001')
+    expect(edit.new_string).toBe('name: NAME_000001 (kr)')
   })
 
   test('tokens that only new_string names are not restored', async ($, on) => {
@@ -265,7 +303,7 @@ function answerDialog(on: On, label: string | null, asked: string[] = []): strin
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e) => {
     asked.push(JSON.stringify(e.questions))
     if (label === null) return { deny: 'no one to ask' }
-    return { result: { questions: e.questions, answers: { [e.questions[0].question]: label } } }
+    return { result: { questions: e.questions, answers: { [e.questions[0]?.question ?? '']: label } } }
   })
   return asked
 }
@@ -344,7 +382,7 @@ describe('reveal command', () => {
       toasts.push(JSON.stringify(e))
       return { value: undefined }
     })
-    const r = await $.command.run({ command: 'deid-reveal', args: 'NAME_000001' })
+    const r = await $.command.run({ command: 'deid-reveal', args: 'NAME_000001', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
     expect(JSON.stringify(r)).not.toContain('홍길동')
     expect(toasts.join()).toContain('홍길동')
   })

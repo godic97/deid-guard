@@ -40,6 +40,15 @@ class CliTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(json.loads(p.stdout)["ok"])
 
+    def test_entry_point_names_the_python_it_needs_on_an_older_one(self):
+        code = (f"import sys; sys.version_info = (3, 7, 17); sys.argv = [{str(CLI)!r}, 'ping']\n"
+                f"exec(compile(open({str(CLI)!r}).read(), {str(CLI)!r}, 'exec'), {{'__name__': '__main__'}})")
+        p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        error = json.loads(p.stdout)["error"]
+        self.assertIn("Python 3.8 or later", error)
+        self.assertIn("3.7.17", error)
+
     def test_ping(self):
         out = self.run_cli("ping")
         self.assertEqual(out["ok"], True)

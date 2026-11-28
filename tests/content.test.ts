@@ -7,12 +7,18 @@ import {
   textsOf,
   touchesState,
   withTexts,
-} from '../hooks/content.ts'
+} from '../hooks/content'
 
 describe('content blocks', () => {
   test('a string content is one text', () => {
     expect(textsOf('hello')).toEqual(['hello'])
     expect(withTexts('hello', ['bye'])).toBe('bye')
+  })
+
+  test('texts missing from the engine answer become empty, never the originals', () => {
+    expect(withTexts('hello', [])).toBe('')
+    const content = [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]
+    expect(withTexts(content as never, ['x'])).toEqual([{ type: 'text', text: 'x' }, { type: 'text', text: '' }])
   })
 
   test('text and tool_result blocks are read in order, media skipped', () => {

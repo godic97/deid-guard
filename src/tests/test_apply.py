@@ -142,7 +142,7 @@ class ApplyTest(unittest.TestCase):
         result = self.apply(path=book)
         out = (self.root / ".deid" / "out").resolve()
         for rel in result["outputs"]:
-            self.assertTrue((self.root / rel).resolve().is_relative_to(out), rel)
+            self.assertIn(out, (self.root / rel).resolve().parents, rel)
         self.assertEqual(len(set(result["outputs"])), 2)
 
     def test_kind_override_cannot_unmask_a_forced_column(self):

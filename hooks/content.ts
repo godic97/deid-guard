@@ -69,7 +69,7 @@ export function textsOf(content: Content): string[] {
 /** The same content with its texts replaced, in the order textsOf read them. */
 export function withTexts(content: Content, texts: readonly string[]): Content {
   let i = 0
-  const next = () => texts[i++]
+  const next = () => texts[i++] ?? ''
   if (typeof content === 'string') return next()
   return content.map(b => {
     if (b.type === 'text') return { ...b, text: next() }
