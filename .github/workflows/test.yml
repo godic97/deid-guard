@@ -18,11 +18,9 @@ jobs:
         python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m pip install pytest
-      - run: python -m pytest -q
+      # uv installs any CPython 3.8+; setup-python has no 3.8 or 3.9 for current Ubuntu runners.
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest -q
 
   engine-macos-system-python:
     # The engine runs with python3 from PATH by default; on a stock Mac that is /usr/bin/python3 (3.9).
