@@ -1,0 +1,48 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: engine, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+
+  engine-macos-system-python:
+    # The engine runs with python3 from PATH by default; on a stock Mac that is /usr/bin/python3 (3.9).
+    name: engine, macOS /usr/bin/python3
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: /usr/bin/python3 -V
+      - run: /usr/bin/python3 -m pip install --user pytest
+      - run: /usr/bin/python3 -m pytest -q
+
+  mod:
+    name: mod (claude plugin validate and test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude --version
+      - run: claude plugin validate .
+      - run: claude plugin test .
