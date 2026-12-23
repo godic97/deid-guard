@@ -202,7 +202,8 @@ def mask_file(store: Store, fid: str, source: Path, out: Path) -> Masked:
     try:
         # What is checked is this snapshot, whatever another process does to the file or the masks meanwhile.
         data = Path(source).read_bytes()
-        snapshot = work / ("source.pdf" if is_pdf(data) else "source" + Path(source).suffix)
+        pdf = is_pdf(data) or Path(source).suffix.lower() == ".pdf"
+        snapshot = work / ("source.pdf" if pdf else "source" + Path(source).suffix)
         snapshot.write_bytes(data)
         pages = _helper("read", str(snapshot), str(work))["pages"]
         # Twice: a name with a cue on the last page is masked without one on the first.
@@ -213,7 +214,7 @@ def mask_file(store: Store, fid: str, source: Path, out: Path) -> Masked:
         store.commit()
         generation, scrubber = store.generation(), Scrubber(store)
         found = [_page_findings(store, scrubber, page, learned) for page in pages]
-        copy = is_pdf(data) or any(found)
+        copy = pdf or any(found)
         tokens = [t for page in found for _, t in page]
         if copy:
             out.parent.mkdir(parents=True, exist_ok=True)

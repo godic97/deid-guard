@@ -107,10 +107,12 @@ class MaskFileTest(MediaCase):
         self.assertEqual(out["read_path"], str(self.root / ".deid/out/a.pdf"))
         self.assertEqual(self.calls, ["read", "mask"])
 
-    def test_a_pdf_with_an_image_name_is_still_redrawn(self):
+    def test_a_pdf_by_name_or_by_content_is_redrawn(self):
         self.pages = [page(("Build passed", 10, 900))]
-        p = self.image("scan.png", b"%PDF-1.4")
-        self.assertNotEqual(guard(self.store, self.root, p)["read_path"], str(p))
+        for name, data in (("scan.png", b"%PDF-1.4"), ("late.pdf", b" " * 2000 + b"%PDF-1.4")):
+            with self.subTest(name):
+                p = self.image(name, data)
+                self.assertNotEqual(guard(self.store, self.root, p)["read_path"], str(p))
 
     def test_masks_that_change_during_a_check_make_it_stale(self):
         self.pages = [page(("탁재훈", 10, 900))]
