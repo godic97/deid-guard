@@ -1,0 +1,50 @@
+name: probe
+on:
+  push:
+    branches: [ci/windows-engine]
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest -q --tb=short
+  mod:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude --version
+      - run: claude plugin validate .
+      - run: claude plugin test .
+        continue-on-error: true
+      - name: spawn and path experiments
+        if: always()
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $w = "$env:RUNNER_TEMP\work dir"
+          $spy = "$env:GITHUB_WORKSPACE\.github\probe\spy"
+          $env:PATH = "$env:RUNNER_TEMP\tools;$env:PATH"
+          python .github/probe/win_plan.py $w $spy "$env:RUNNER_TEMP\steps.json"
+          python .github/probe/e2e.py $w "$env:RUNNER_TEMP\steps.json" "$env:RUNNER_TEMP\log.jsonl" $spy
+          python -c "import sys; sys.stdout.write(open(sys.argv[1], encoding='utf-8').read())" "$spy\out.json"
+          python .github/probe/show.py "$env:RUNNER_TEMP\log.jsonl"
+      - name: the plugin as it is
+        if: always()
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python .github/probe/e2e.py "$env:RUNNER_TEMP\work dir" "$env:RUNNER_TEMP\steps.json" "$env:RUNNER_TEMP\log2.jsonl" $env:GITHUB_WORKSPACE
+          python .github/probe/show.py "$env:RUNNER_TEMP\log2.jsonl"

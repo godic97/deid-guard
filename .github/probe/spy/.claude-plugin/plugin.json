@@ -1,0 +1,1 @@
+{"name": "spy", "version": "0.0.1", "description": "Records what $.process.run does", "author": {"name": "probe"}}
