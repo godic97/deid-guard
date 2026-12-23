@@ -1,0 +1,54 @@
+name: probe
+
+on:
+  push:
+    branches: [ci/linux-media]
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    name: facts ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "ubuntu:22.04", "debian:13", "fedora:latest"]
+    steps:
+      - name: install
+        run: |
+          cat /etc/os-release | head -3
+          if command -v dnf; then
+            dnf search -q tesseract-langpack-kor python3-opencv poppler-utils opencv-data dlib 2>&1 | head -40
+            dnf install -y tesseract tesseract-langpack-kor tesseract-langpack-eng poppler-utils python3-opencv 2>&1 | tail -60
+          else
+            apt-get update -q | tail -1
+            apt-cache policy python3-dlib python3-opencv opencv-data tesseract-ocr-kor python3-face-recognition libdlib-dev python3-insightface 2>&1 | grep -v '^ '
+            apt-cache policy python3-dlib opencv-data | head -20
+            apt-cache search -n 'dlib|yunet|facedetect|mediapipe|face-recognition|opencv-data'
+            apt-get install -y tesseract-ocr tesseract-ocr-kor poppler-utils python3-opencv opencv-data 2>&1 | grep -c '^Setting up'
+          fi
+      - name: facts
+        run: |
+          tesseract --version 2>&1 | head -12
+          tesseract --list-langs
+          pdftoppm -v 2>&1 | head -1
+          /usr/bin/python3 -V
+          find / -name 'haarcascade_*face*' -not -path '/proc/*' 2>/dev/null
+          find / -name '*.traineddata' -not -path '/proc/*' 2>/dev/null
+          find / -iname '*yunet*' -not -path '/proc/*' 2>/dev/null
+          find / -name 'lbpcascade*' -not -path '/proc/*' 2>/dev/null
+          /usr/bin/python3 -I - <<'PY'
+          import cv2, sys
+          print(cv2.__version__, hasattr(cv2, "FaceDetectorYN"), hasattr(cv2, "data") and getattr(cv2.data, "haarcascades", None))
+          info = cv2.getBuildInformation()
+          print("\n".join(l for l in info.splitlines() if any(k in l for k in ("PNG", "JPEG", "WEBP", "TIFF", "GIF", "FFMPEG", "GStreamer", "HEIF", "AVIF", "FreeType"))))
+          import base64
+          gif = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+          open("/tmp/a.gif", "wb").write(gif)
+          import numpy as np
+          print("gif imdecode", cv2.imdecode(np.frombuffer(gif, np.uint8), cv2.IMREAD_COLOR))
+          print("gif video", cv2.VideoCapture("/tmp/a.gif").read())
+          PY
