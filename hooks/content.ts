@@ -10,6 +10,7 @@ const MEDIA_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|pdf)$/i
 const GENERATED = /(^|\/)\.deid\/(out|cards)\//i
 const STATE = /\.deid(?![\\/]+(out|cards)\b)|map\.sqlite/i
 const TOKEN = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\d{6}\b/
+const DATA_IN_COMMAND = 'csv|tsv|xlsx|jsonl?|txt|md|markdown|docx'
 const PATH_IN_COMMAND =
   /(['"])([^'"\n]*?\.(?:csv|tsv|xlsx|jsonl?|txt|md|markdown|docx))\1|([^\s'"()=;&|<>,]+\.(?:csv|tsv|xlsx|jsonl?|txt|md|markdown|docx))(?![\w.])/gi
 
@@ -46,9 +47,12 @@ export const hasToken = (text: string): boolean => TOKEN.test(text)
 /** The distinct pseudonym tokens in a text, in order of appearance. */
 export const tokensIn = (text: string): string[] => [...new Set(text.match(new RegExp(TOKEN.source, 'g')) ?? [])]
 
-export function dataPathsIn(command: string): string[] {
+/** The data files and text documents a command names. */
+export const dataPathsIn = (command: string): string[] => pathsIn(command, PATH_IN_COMMAND)
+
+function pathsIn(command: string, pattern: RegExp): string[] {
   const found: string[] = []
-  for (const m of command.matchAll(PATH_IN_COMMAND)) {
+  for (const m of command.matchAll(pattern)) {
     const path = m[2] ?? m[3]
     if (path && !found.includes(path)) found.push(path)
   }
@@ -85,6 +89,12 @@ export function withTexts(content: Content, texts: readonly string[]): Content {
     return { ...b, content: b.content.map(x => (x?.type === 'text' ? { ...x, text: next() } : x)) }
   })
 }
+
+const MEDIA_IN_COMMAND = new RegExp(
+  PATH_IN_COMMAND.source.split(DATA_IN_COMMAND).join('png|jpe?g|gif|webp|bmp|tiff?|heic|pdf'), 'gi')
+
+/** The images and PDFs a command names. */
+export const mediaPathsIn = (command: string): string[] => pathsIn(command, MEDIA_IN_COMMAND)
 
 const isMediaBlock = (b: Block | undefined): boolean => b?.type === 'image' || b?.type === 'document'
 

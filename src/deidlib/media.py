@@ -41,6 +41,10 @@ def is_media(path: str) -> bool:
     return str(path).lower().endswith(MEDIA_EXTENSIONS)
 
 
+def is_pdf(path) -> bool:
+    return str(path).lower().endswith(".pdf")
+
+
 def allowed_unchecked() -> bool:
     return os.environ.get("DEID_GUARD_IMAGES", "").lower() == "allow"
 
@@ -179,26 +183,35 @@ def _pad(box: List[float], page: Dict, ratio: float = 0.12) -> List[float]:
 
 def _digest(store: Store, data: bytes) -> str:
     """Identifies checked bytes. New known values make an old check stale."""
-    return f"{hashlib.sha256(data).hexdigest()}:{store.lookup_count()}"
+    return f"{hashlib.sha256(data).hexdigest()}:{store.generation()}"
 
 
 def mask_file(store: Store, fid: str, source: Path, out: Path) -> List[str]:
-    """Write a masked copy of an image or PDF to out; [] and no copy when it is clean."""
+    """Write a masked copy of an image or PDF to out and say what it hides.
+
+    A clean image gets no copy. A PDF always does: OCR sees the page, not the
+    hidden text, comments, form values and metadata the file may hold.
+    """
     work = Path(tempfile.mkdtemp(prefix="media-", dir=str(store.dir / "state")))
     try:
         pages = _helper("read", str(Path(source).resolve()), str(work))["pages"]
-        scrubber, learned = Scrubber(store), {}  # type: ignore[var-annotated]
-        found = [_page_findings(store, scrubber, page, learned) for page in pages]
+        # Twice: a name with a cue on the last page is masked without one on the first.
+        learned: Dict[str, str] = {}
+        for page in pages:
+            _page_findings(store, Scrubber(store), page, learned)
         store.add_lookups(fid, DOCUMENT_KEY, learned.items())
         store.commit()
+        scrubber = Scrubber(store)
+        found = [_page_findings(store, scrubber, page, learned) for page in pages]
+        copy = is_pdf(source) or any(found)
         tokens = [t for page in found for _, t in page]
-        if tokens:
+        if copy:
             out.parent.mkdir(parents=True, exist_ok=True)
             job = work / "job.json"
             job.write_text(json.dumps({"out": str(out), "pages": [
                 {"image": p["image"], "boxes": [b for b, _ in boxes]} for p, boxes in zip(pages, found)]}), encoding="utf-8")
             _helper("mask", str(job))
-        store.mark_clean(_digest(store, (out if tokens else Path(source)).read_bytes()))
+        store.mark_clean(_digest(store, (out if copy else Path(source)).read_bytes()))
         return list(dict.fromkeys(tokens))
     finally:
         shutil.rmtree(str(work), ignore_errors=True)
@@ -241,8 +254,9 @@ def check_block(store: Store, root: Path, block: Dict) -> Dict:
         return {"keep": False, "note": f"[deid-guard: an image or document was withheld: {reason}]"}
     finally:
         shutil.rmtree(str(temp), ignore_errors=True)
-    if not tokens:
+    if not tokens and suffix != ".pdf":
         return {"keep": True}
+    masked = f"Masked: {', '.join(tokens[:30])}" if tokens else "Nothing personal was seen on its pages"
     return {"keep": False, "note": (
-        f"[deid-guard: an image or document with personal data was withheld. Masked: {', '.join(tokens[:30])}. "
-        f"Read {out.relative_to(Path(root))} for the copy with those areas painted over.]")}
+        f"[deid-guard: an image or document was withheld. {masked}. "
+        f"Read {out.relative_to(Path(root))} for the copy that is safe to send.]")}

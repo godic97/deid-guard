@@ -44,8 +44,9 @@ Every conversation row (prompts, tool results) ──session.append──▶ eng
 |---|---|---|
 | `.txt`, `.md` | The file itself, scrubbed on the way to the model | Everything the detectors match, plus names, addresses, birth dates and IDs found by a cue in the text |
 | `.docx` | Its text (body, tables, headers, notes, comments) as a de-identified copy in `.deid/out/` | The same |
-| Images, `.pdf` (macOS) | The file itself when nothing personal is found, else a copy with those areas painted black | The same, read by local OCR, plus faces |
-| Images and PDFs that arrive another way (pasted, a tool's screenshot) | Kept when clean; else withheld, with a note that names the masked copy to read | The same |
+| Images (macOS) | The file itself when nothing personal is found, else a copy with those areas painted black | The same, read by local OCR, plus faces |
+| `.pdf` (macOS) | Always a copy redrawn from its pages, with personal data painted black; hidden text, comments, form values and metadata are left out | The same |
+| Images and PDFs that arrive another way (pasted, a tool's screenshot) | A clean image is kept; anything else is withheld, with a note that names the copy to read | The same |
 
 - **Cues, not guesses.** A name is recognised by a label (`성명: 홍길동`, `Patient: John Smith`, a form cell next to or under `성명`), a role or title (`환자 김서연`, `박지훈 교수`, `Dr. Carter`), contact data right after it, or, in Korean, the shape of a full name with a particle (`서도현과 신채원이`). Once found, it is masked everywhere, with the same token as in your tables.
 - **Prompts too.** Text you type or paste is searched with the same rules.

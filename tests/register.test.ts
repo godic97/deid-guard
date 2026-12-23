@@ -128,6 +128,18 @@ describe('shell commands', () => {
     expect(ran).toBe(true)
   })
 
+  test('images and PDFs a command names are learned first, and never stop it', async ($, on) => {
+    const calls = fakeEngine(on, { learn: () => ({ error: 'locked' }) })
+    let ran = false
+    on('tool.call', { tool: 'Bash' }, () => {
+      ran = true
+      return { result: { stdout: '', stderr: '', interrupted: false } }
+    })
+    await $.tool.call({ tool: 'Bash', command: 'pdftotext "/x/my scan.pdf" - && file /y/a.jpg' })
+    expect(calls.filter(c => c.cmd === 'learn').map(c => c.arg)).toEqual(['/x/my scan.pdf', '/y/a.jpg'])
+    expect(ran).toBe(true)
+  })
+
   test('a command that runs the engine directly is refused', async ($, on) => {
     fakeEngine(on, {})
     let ran = false

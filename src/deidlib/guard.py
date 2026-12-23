@@ -6,7 +6,7 @@ from typing import Dict
 
 from .apply import apply_decisions, load_state, save_state
 from .documents import document_text, is_document, learn, write_copy
-from .media import allowed_unchecked, copy_path, is_media, mask_file, pdf_text
+from .media import allowed_unchecked, copy_path, is_media, is_pdf, mask_file, pdf_text
 from .profile import file_id, fingerprint, profile_file, register_json_leaves, rel_path
 from .store import Store
 from .tables import NotTabular
@@ -46,18 +46,19 @@ def guard_media(store: Store, root: Path, path: Path) -> Dict:
         return {"status": "unchecked", "file": rel, "read_path": str(path)}
     state = load_state(root, fid)
     current = fingerprint(path)
-    if state and state["fingerprint"] == current and state.get("known") == store.lookup_count() \
+    if state and state["fingerprint"] == current and state.get("known") == store.generation() \
             and Path(state.get("read_path", "")).exists():
         return {"status": "media", "file": rel, "read_path": state["read_path"]}
     out = copy_path(root, rel)
-    read = out if mask_file(store, fid, path, out) else path
-    save_state(root, fid, {"file": rel, "fingerprint": current, "media": True, "known": store.lookup_count(),
+    read = out if mask_file(store, fid, path, out) or is_pdf(path) else path
+    save_state(root, fid, {"file": rel, "fingerprint": current, "media": True, "known": store.generation(),
                            "read_path": str(read), "outputs": [str(read.relative_to(root))] if read == out else []})
     return {"status": "media", "file": rel, "read_path": str(read)}
 
 
 def learn_pdf(store: Store, root: Path, path: Path) -> None:
     """Learn from a PDF's text layer, for commands that print it. Masking its pages waits for a Read."""
+    root, path = Path(root), Path(path)
     fid = file_id(root, path) + "-text"
     state, current = load_state(root, fid), fingerprint(path)
     if not state or state["fingerprint"] != current:

@@ -14,6 +14,7 @@ import {
   isGeneratedPath,
   isGuarded,
   mediaOf,
+  mediaPathsIn,
   type MediaVerdict,
   textsOf,
   touchesState,
@@ -189,7 +190,7 @@ export const register: Register = (on, options) => {
       engineReady = true
       $.ui.status('deid-guard: scanning data files…')
       const scanned = await engine($, ['scan'])
-      $.ui.status(`deid-guard: ${scanned.files.length} data file(s), ${scanned.documents ?? 0} document(s) guarded`)
+      $.ui.status(`deid-guard: ${scanned.files.length} data file(s), ${scanned.documents ?? 0} document(s) guarded${scanned.truncated ? ' (too many files: some were not scanned)' : ''}`)
     } catch (err) {
       engineReady = false
       $.ui.status('deid-guard: ENGINE UNAVAILABLE, nothing is scrubbed')
@@ -233,6 +234,11 @@ export const register: Register = (on, options) => {
     // variables, quoting, find -exec), so every command profiles new and
     // changed data files first. Unchanged files cost the engine one stat.
     await engine($, ['scan'])
+    for (const path of mediaPathsIn(e.command)) {
+      // Learn what an image or PDF shows, in case the command prints its text. One that cannot be
+      // read does not stop the command: most only move, build or list such files.
+      await engine($, ['learn', path]).catch(() => undefined)
+    }
     const refused = await guardOrRefuse($, dataPathsIn(e.command))
     return refused ? { deny: refused } : next(e)
   }).catch(($, e, next) => ({ deny: failure('the data files in this project', next.error) }))

@@ -96,6 +96,17 @@ class MaskFileTest(MediaCase):
         guard(self.store, self.root, self.image())
         self.assertEqual(self.masked_words(), ["탁재훈"])
 
+    def test_a_name_with_a_cue_on_a_later_page_is_masked_on_the_first(self):
+        self.pages = [page(("탁재훈", 10, 900)), page(("성명: 탁재훈", 10, 900))]
+        guard(self.store, self.root, self.image("a.pdf"))
+        self.assertEqual(self.masked_words(), ["탁재훈", "탁재훈"])
+
+    def test_a_pdf_is_always_read_through_its_redrawn_copy(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        out = guard(self.store, self.root, self.image("a.pdf"))
+        self.assertEqual(out["read_path"], str(self.root / ".deid/out/a.pdf"))
+        self.assertEqual(self.calls, ["read", "mask"])
+
     def test_faces_are_painted_with_a_margin_inside_the_page(self):
         self.pages = [page(faces=[(0, 100, 100, 100)])]
         guard(self.store, self.root, self.image("a.jpg"))
@@ -157,6 +168,21 @@ class CheckBlockTest(MediaCase):
     def test_a_check_goes_stale_when_new_values_are_known(self):
         self.pages = [page(("탁재훈", 10, 900))]
         self.assertTrue(self.check(self.block())["keep"])
+        learn(self.store, "f", "성명: 탁재훈")
+        self.assertFalse(self.check(self.block())["keep"])
+
+    def test_a_clean_pdf_block_is_withheld_for_its_redrawn_copy(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        out = self.check(self.block(media_type="application/pdf"))
+        self.assertFalse(out["keep"])
+        self.assertIn(".pdf for the copy", out["note"])
+        self.assertTrue(self.check(self.block(b"masked", "application/pdf"))["keep"])
+
+    def test_a_check_goes_stale_when_a_value_replaces_another(self):
+        self.pages = [page(("탁재훈", 10, 900))]
+        learn(self.store, "f", "성명: 홍길동")
+        self.assertTrue(self.check(self.block())["keep"])
+        self.store.forget_file("f")
         learn(self.store, "f", "성명: 탁재훈")
         self.assertFalse(self.check(self.block())["keep"])
 

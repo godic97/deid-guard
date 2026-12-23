@@ -105,6 +105,16 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(text.call_count, 1)
         self.assertEqual(scrub(self.store, "홍길동 김서연")[0], "NAME_000001 NAME_000002")
 
+    def test_learn_reads_a_pdf_a_command_names(self):
+        pdf = self.root / "b.pdf"
+        pdf.write_bytes(b"%PDF")
+        self.store.commit()
+        with mock.patch("deidlib.guard.pdf_text", return_value="성명: 김서연"), \
+                mock.patch("deidlib.guard.mask_file", return_value=[]) as mask:
+            self.assertEqual(cli.run(["learn", str(pdf), "--root", str(self.root)]), {"ok": True})
+        self.assertEqual(mask.call_count, 1)
+        self.assertEqual(scrub(self.store, "김서연")[0], "NAME_000001")
+
     def test_status_of_a_document(self):
         p = self.write("a.txt", "x")
         guard(self.store, self.root, p)

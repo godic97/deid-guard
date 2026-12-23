@@ -142,11 +142,13 @@ class ScanTest(unittest.TestCase):
             self.assertEqual(cli.scan(self.store, self.root)["files"], ["a.csv"])
 
     def test_truncates_at_the_file_limit_with_tables_first(self):
-        (self.root / "a.jsonl").write_text('{"id": "x1"}\n{"id": "x2"}\n')
+        for name in ("a.jsonl", "b.jsonl"):
+            (self.root / name).write_text('{"id": "x1"}\n{"id": "x2"}\n')
         write_patients(self.root / "z.csv", n=12)
+        (self.root / "0.md").write_text("x")
         with mock.patch.object(cli, "MAX_SCAN_FILES", 1):
             out = cli.scan(self.store, self.root)
-        self.assertEqual(out, {"files": ["z.csv"], "documents": 0, "errors": [], "truncated": True})
+        self.assertEqual(out, {"files": ["z.csv", "a.jsonl"], "documents": 1, "errors": [], "truncated": True})
 
     def test_unreadable_files_are_reported(self):
         (self.root / "bad.json").write_text("{")

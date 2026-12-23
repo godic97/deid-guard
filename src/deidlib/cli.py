@@ -42,12 +42,14 @@ def scan(store: Store, root: Path) -> dict:
             path = Path(dirpath) / name
             if (is_data_file(name) or is_document(name) or (pdfs and name.lower().endswith(".pdf"))) and path.stat().st_size <= MAX_SCAN_BYTES:
                 found.append(path)
-    found.sort(key=lambda p: (not is_data_file(p.name) or p.suffix.lower() in (".json", ".jsonl"), str(p)))
+    # Tables, JSON and documents each have their own limit, so none crowds out another.
+    groups: dict = {0: [], 1: [], 2: []}
+    for path in sorted(found, key=str):
+        groups[2 if not is_data_file(path.name) else 1 if path.suffix.lower() in (".json", ".jsonl") else 0].append(path)
+    truncated = any(len(g) > MAX_SCAN_FILES for g in groups.values())
 
     files, errors, documents = [], [], 0
-    for i, path in enumerate(found):
-        if i >= MAX_SCAN_FILES:
-            return {"files": files, "documents": documents, "errors": errors, "truncated": True}
+    for path in (p for g in groups.values() for p in g[:MAX_SCAN_FILES]):
         rel = str(path.relative_to(root))
         try:
             if path.suffix.lower() == ".pdf":
@@ -60,7 +62,7 @@ def scan(store: Store, root: Path) -> dict:
                 files.append(rel)
         except Exception as e:
             errors.append({"file": rel, "error": f"{type(e).__name__}: {e}"})
-    return {"files": files, "documents": documents, "errors": errors, "truncated": False}
+    return {"files": files, "documents": documents, "errors": errors, "truncated": truncated}
 
 
 def _stdin() -> dict:
@@ -75,7 +77,7 @@ def _resolve(root: Path, arg: str) -> Path:
 
 def run(argv) -> dict:
     ap = argparse.ArgumentParser(prog="deid")
-    ap.add_argument("command", choices=["ping", "guard", "scan", "plan", "apply", "scrub", "restore", "reveal", "allow", "media",
+    ap.add_argument("command", choices=["ping", "guard", "learn", "scan", "plan", "apply", "scrub", "restore", "reveal", "allow", "media",
                                         "status"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--root", default=".")
@@ -89,6 +91,13 @@ def run(argv) -> dict:
     try:
         if args.command == "guard":
             return guard(store, root, _resolve(root, args.arg))
+        if args.command == "learn":
+            # A command names this image or PDF: know its values before it can print them.
+            path = _resolve(root, args.arg)
+            if path.suffix.lower() == ".pdf":
+                learn_pdf(store, root, path)
+            guard(store, root, path)
+            return {"ok": True}
         if args.command == "scan":
             return scan(store, root)
         if args.command == "plan":

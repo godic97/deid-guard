@@ -26,6 +26,9 @@ CREATE INDEX IF NOT EXISTS lookups_surface ON lookups (surface);
 """
 
 
+# The counter of mask changes; no entity can have this name.
+GENERATION = "#generation"
+
 # A run of value characters as the scrubber splits text; trailing joiners are
 # trimmed so "홍길동." and "P-0012," yield the bare value.
 SPAN_RE = re.compile(r"[0-9A-Za-z가-힣](?:[0-9A-Za-z가-힣@.+\-_]*[0-9A-Za-z가-힣])?")
@@ -95,29 +98,39 @@ class Store:
         return out
 
     def add_lookups(self, file_id: str, column: str, pairs: Iterable[Tuple[str, str]]) -> None:
+        rows = [(file_id, column, s, r, 0 if SPAN_RE.fullmatch(s) else 1)
+                for s, r in ((s.strip(), r) for s, r in pairs) if s]
+        if any(self.lookup(s) != r for _, _, s, r, _ in rows):
+            self._changed()
         self.db.executemany(
             "INSERT OR REPLACE INTO lookups (file_id, column, surface, replacement, multiword) "
-            "VALUES (?, ?, ?, ?, ?)",
-            ((file_id, column, s, r, 0 if SPAN_RE.fullmatch(s) else 1)
-             for s, r in ((s.strip(), r) for s, r in pairs) if s),
-        )
+            "VALUES (?, ?, ?, ?, ?)", rows)
 
     def forget_column(self, file_id: str, column: str) -> None:
         self.db.execute("DELETE FROM lookups WHERE file_id = ? AND column = ?", (file_id, column))
+        self._changed()
 
     def forget_file(self, file_id: str) -> None:
         self.db.execute("DELETE FROM lookups WHERE file_id = ?", (file_id,))
+        self._changed()
+
+    def _changed(self) -> None:
+        """Whatever was checked against the old masks must be checked again."""
+        self.db.execute("INSERT INTO counters (entity, last) VALUES (?, 1) "
+                        "ON CONFLICT(entity) DO UPDATE SET last = last + 1", (GENERATION,))
+
+    def generation(self) -> int:
+        row = self.db.execute("SELECT last FROM counters WHERE entity = ?", (GENERATION,)).fetchone()
+        return row[0] if row else 0
 
     def allow(self, surface: str, column: str) -> int:
         """Stop masking a value found in documents; masks of table columns stay."""
         self.db.execute("INSERT OR IGNORE INTO allowed (surface) VALUES (?)", (surface,))
+        self._changed()
         return self.db.execute("DELETE FROM lookups WHERE surface = ? AND column = ?", (surface, column)).rowcount
 
     def is_allowed(self, surface: str) -> bool:
         return self.db.execute("SELECT 1 FROM allowed WHERE surface = ?", (surface,)).fetchone() is not None
-
-    def lookup_count(self) -> int:
-        return self.db.execute("SELECT count(*) FROM lookups").fetchone()[0]
 
     def mark_clean(self, digest: str) -> None:
         self.db.execute("INSERT OR IGNORE INTO clean (digest) VALUES (?)", (digest,))
