@@ -1,0 +1,31 @@
+name: probe
+
+on:
+  push:
+    branches: [ci/windows-media]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: facts before
+        shell: powershell
+        run: ./probe/facts.ps1
+      - name: install Korean OCR
+        shell: powershell
+        run: |
+          $t = Get-Date
+          Get-WindowsCapability -Online -Name 'Language.*ko-KR*' | Format-Table Name, State -AutoSize | Out-String -Width 200
+          Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0' | Format-List | Out-String
+          "seconds: $(((Get-Date) - $t).TotalSeconds)"
+      - name: facts after
+        shell: powershell
+        run: ./probe/facts.ps1
+      - name: raw recognition of the fixtures
+        shell: powershell
+        run: ./probe/raw.ps1 src/tests/fixtures/form.png src/tests/fixtures/clean.png src/tests/fixtures/blank.png
