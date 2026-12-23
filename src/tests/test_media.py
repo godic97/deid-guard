@@ -244,6 +244,21 @@ function run([png, pdf]) {
 
 @unittest.skipUnless(media.available(), "needs macOS")
 class RealRecognitionTest(unittest.TestCase):
+    def helper(self, script, *args):
+        out = subprocess.run(["osascript", "-l", "JavaScript", str(script), *args], stdout=subprocess.PIPE, check=True)
+        return json.loads(out.stdout.decode("utf-8"))
+
+    def test_recognition_that_reads_nothing_is_an_error_not_a_clean_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            blank, broken = Path(d) / "blank.png", Path(d) / "vision.js"
+            subprocess.run(["osascript", "-l", "JavaScript", "-e", DRAW.replace("성명: 홍길동", " ").replace(
+                "Phone 010-1234-5678", " "), str(blank), str(Path(d) / "blank.pdf")], check=True)
+            self.assertEqual(self.helper(media.HELPER, "read", str(blank), d)["pages"][0]["words"], [])
+            source = media.HELPER.read_text(encoding="utf-8")
+            self.assertEqual(source.count("const lines = text.results"), 1)
+            broken.write_text(source.replace("const lines = text.results", "const lines = $.NSArray.array"), encoding="utf-8")
+            self.assertIn("does not work", self.helper(broken, "read", str(blank), d)["error"])
+
     def test_a_drawn_form_is_masked_as_an_image_and_as_a_pdf(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
@@ -253,14 +268,17 @@ class RealRecognitionTest(unittest.TestCase):
             try:
                 for source in (png, pdf):
                     with self.subTest(source.name):
+                        before = root / ("before-" + source.name)
+                        before.mkdir()
+                        seen = [w for p in media._helper("read", str(source), str(before))["pages"] for w in p["words"]]
                         out = Path(guard(store, root, source)["read_path"])
-                        self.assertNotEqual(out, source)
+                        self.assertNotEqual(out, source, seen)
                         work = root / ("again-" + source.name)
                         work.mkdir()
                         text = " ".join(w["text"] for p in media._helper("read", str(out), str(work))["pages"] for w in p["words"])
                         self.assertNotIn("길동", text)
                         self.assertNotIn("1234", text)
-                        self.assertIn("Phone", text)
+                        self.assertIn("Phone", text, (source.name, seen))
             finally:
                 store.close()
 

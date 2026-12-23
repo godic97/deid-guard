@@ -100,6 +100,17 @@ function pixels(box, page) {
   return [box.origin.x * page.width, box.origin.y * page.height, box.size.width * page.width, box.size.height * page.height].map(Number)
 }
 
+// Vision can return nothing without an error where it does not work.
+// An empty page counts as empty only if text we drew ourselves is read back.
+function checkRecognition(dir) {
+  const image = `${dir}/self-check.png`
+  const font = $.NSDictionary.dictionaryWithObjectForKey($.NSFont.systemFontOfSize(48), $.NSFontAttributeName)
+  write(png(bitmap(600, 120, () => $('Phone 2048').drawAtPointWithAttributes($.NSMakePoint(30, 30), font))), image)
+  if (!recognise({ image, width: 600, height: 120 }).words.some(w => w.text === '2048')) {
+    throw new Error('text recognition does not work on this system, so the file could not be checked')
+  }
+}
+
 function recognise(page) {
   const text = $.VNRecognizeTextRequest.alloc.init
   text.recognitionLevel = 0 // accurate
@@ -153,7 +164,11 @@ function mask(job) {
 function run(argv) {
   const [command, path, dir] = argv
   try {
-    if (command === 'read') return JSON.stringify({ pages: render(path, dir).map(recognise) })
+    if (command === 'read') {
+      const pages = render(path, dir).map(recognise)
+      if (pages.some(p => !p.words.length)) checkRecognition(dir)
+      return JSON.stringify({ pages })
+    }
     if (command === 'text') return JSON.stringify({ text: ObjC.unwrap(openPdf(path).string) || '' })
     if (command === 'mask') {
       const raw = $.NSString.stringWithContentsOfFileEncodingError($(path), $.NSUTF8StringEncoding, null)
