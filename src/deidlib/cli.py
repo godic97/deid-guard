@@ -15,7 +15,9 @@ from pathlib import Path
 
 from . import __version__
 from .apply import apply_decisions, load_state
-from .guard import guard
+from .documents import DOCUMENT_KEY, is_document, learn
+from .guard import guard, learn_pdf
+from .media import available, check_block
 from .scrub import Scrubber, restore
 from .store import Store
 from .tables import is_data_file
@@ -33,25 +35,32 @@ def scan(store: Store, root: Path) -> dict:
     cannot push them past the file limit. Unchanged files cost one stat.
     """
     found = []
+    pdfs = available()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
             path = Path(dirpath) / name
-            if is_data_file(name) and path.stat().st_size <= MAX_SCAN_BYTES:
+            if (is_data_file(name) or is_document(name) or (pdfs and name.lower().endswith(".pdf"))) and path.stat().st_size <= MAX_SCAN_BYTES:
                 found.append(path)
-    found.sort(key=lambda p: (p.suffix.lower() in (".json", ".jsonl"), str(p)))
+    found.sort(key=lambda p: (not is_data_file(p.name) or p.suffix.lower() in (".json", ".jsonl"), str(p)))
 
-    files, errors = [], []
+    files, errors, documents = [], [], 0
     for i, path in enumerate(found):
         if i >= MAX_SCAN_FILES:
-            return {"files": files, "errors": errors, "truncated": True}
+            return {"files": files, "documents": documents, "errors": errors, "truncated": True}
         rel = str(path.relative_to(root))
         try:
-            if guard(store, root, path)["status"] != "not_data":
+            if path.suffix.lower() == ".pdf":
+                learn_pdf(store, root, path)
+                documents += 1
+            elif is_document(path.name):
+                guard(store, root, path)
+                documents += 1
+            elif guard(store, root, path)["status"] != "not_data":
                 files.append(rel)
         except Exception as e:
             errors.append({"file": rel, "error": f"{type(e).__name__}: {e}"})
-    return {"files": files, "errors": errors, "truncated": False}
+    return {"files": files, "documents": documents, "errors": errors, "truncated": False}
 
 
 def _stdin() -> dict:
@@ -66,7 +75,8 @@ def _resolve(root: Path, arg: str) -> Path:
 
 def run(argv) -> dict:
     ap = argparse.ArgumentParser(prog="deid")
-    ap.add_argument("command", choices=["ping", "guard", "scan", "plan", "apply", "scrub", "restore", "reveal", "status"])
+    ap.add_argument("command", choices=["ping", "guard", "scan", "plan", "apply", "scrub", "restore", "reveal", "allow", "media",
+                                        "status"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--root", default=".")
     args = ap.parse_args(argv)
@@ -86,9 +96,13 @@ def run(argv) -> dict:
         if args.command == "apply":
             return apply_decisions(store, root, _resolve(root, args.arg), _stdin().get("decisions", []))
         if args.command == "scrub":
+            given = _stdin()
+            if given.get("typed"):
+                # A person's prompt may hold a pasted record; names in it are masked like a document's.
+                learn(store, "#prompt", "\n".join(given.get("texts", [])))
             scrubber = Scrubber(store)
             texts, hits = [], 0
-            for t in _stdin().get("texts", []):
+            for t in given.get("texts", []):
                 new, n = scrubber.scrub(t)
                 texts.append(new)
                 hits += n
@@ -98,6 +112,11 @@ def run(argv) -> dict:
             return {"texts": [restore(store, t) for t in _stdin().get("texts", [])]}
         if args.command == "reveal":
             return {"token": args.arg, "raw": store.reveal(args.arg or "")}
+        if args.command == "allow":
+            raw = store.reveal(args.arg or "")
+            return {"token": args.arg, "raw": raw, "allowed": store.allow(raw, DOCUMENT_KEY) if raw else 0}
+        if args.command == "media":
+            return {"blocks": [check_block(store, root, b) for b in _stdin().get("blocks", [])]}
         if args.command == "status":
             files = []
             for p in sorted((root / ".deid" / "state" / "files").glob("*.json")):
@@ -106,7 +125,7 @@ def run(argv) -> dict:
                     continue
                 files.append({
                     "file": s["file"],
-                    "status": "pending" if s.get("decisions") is None else "decided",
+                    "status": "document" if s.get("document") else "image" if s.get("media") else "pending" if s.get("decisions") is None else "decided",
                     "outputs": s.get("outputs", []),
                 })
             return {"files": files}

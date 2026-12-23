@@ -1,8 +1,8 @@
 # deid-guard
 
-A Claude Code mod that de-identifies personal data in tabular files (CSV, TSV, XLSX, JSON, JSONL) **locally, before anything reaches the model**. It supports Korean and English data.
+A Claude Code mod that de-identifies personal data in tabular files (CSV, TSV, XLSX, JSON, JSONL), text documents (TXT, Markdown, Word), PDFs and images **locally, before anything reaches the model**. It supports Korean and English data.
 
-Claude decides which columns identify a person from column names and value shapes only. The user confirms. A local Python engine applies the decisions.
+For tables, Claude decides which columns identify a person from column names and value shapes only. The user confirms. A local Python engine applies the decisions.
 
 ## How it works
 
@@ -38,10 +38,26 @@ Every conversation row (prompts, tool results) ──session.append──▶ eng
 - deid-guard profiles every data file in the project when a session starts and again before each shell command, so a file a command reaches through a glob or a script is known before its output is read. Unchanged files cost one `stat`.
 - Headers are shown as `col_N` when a file has no header row (its first row is data) or when headers look like person names (pivot tables).
 
+## Documents, PDFs and images
+
+| What | How Claude reads it | What is masked |
+|---|---|---|
+| `.txt`, `.md` | The file itself, scrubbed on the way to the model | Everything the detectors match, plus names, addresses, birth dates and IDs found by a cue in the text |
+| `.docx` | Its text (body, tables, headers, notes, comments) as a de-identified copy in `.deid/out/` | The same |
+| Images, `.pdf` (macOS) | The file itself when nothing personal is found, else a copy with those areas painted black | The same, read by local OCR, plus faces |
+| Images and PDFs that arrive another way (pasted, a tool's screenshot) | Kept when clean; else withheld, with a note that names the masked copy to read | The same |
+
+- **Cues, not guesses.** A name is recognised by a label (`성명: 홍길동`, `Patient: John Smith`, a form cell next to or under `성명`), a role or title (`환자 김서연`, `박지훈 교수`, `Dr. Carter`), contact data right after it, or, in Korean, the shape of a full name with a particle (`서도현과 신채원이`). Once found, it is masked everywhere, with the same token as in your tables.
+- **Prompts too.** Text you type or paste is searched with the same rules.
+- **When a word is masked by mistake**, `/deid-allow NAME_000012` stops it. Only you can run it, and it does not unmask table columns.
+- **Images use what macOS ships** (Vision, AppKit and PDFKit through `osascript`), so nothing is installed. A masked copy is drawn from pixels: the text layer of a PDF and photo metadata such as GPS are not in it.
+- **On Linux and Windows** there is no local OCR deid-guard can use, so images and PDFs are withheld. To send them unchecked, set `DEID_GUARD_IMAGES=allow` in the `env` block of `~/.claude/settings.json`.
+
 ## Requirements
 
-- Claude Code **2.1.290 or later** (mods and `prompt.mention`). Tested with 2.1.295.
+- Claude Code **2.1.290 or later** (mods and `prompt.mention`). Tested with 2.1.357.
 - Python **3.8 or later**. The engine uses only the standard library, so nothing needs `pip install`. On an older Python the engine says which version it found, and deid-guard stays closed (see Limits).
+- macOS for images and PDFs; tables and text documents work on any system.
 - Detection and transformation run locally. No external API or LLM is called.
 
 ## Install
@@ -71,20 +87,24 @@ To use another Python (default `python3`), set `DEID_GUARD_PYTHON`, for example 
 
 ## What deid-guard runs and sends
 
-- It runs one local program: `<plugin>/src/deid.py`, through `<plugin>/bin/python`, which starts `$DEID_GUARD_PYTHON` or `python3`, started by the mod for each check.
-- It reads the data files Claude touches and writes only under `.deid/` in your project: the mapping database, profile cards and de-identified copies.
+- It runs one local program: `<plugin>/src/deid.py`, through `<plugin>/bin/python`, which starts `$DEID_GUARD_PYTHON` or `python3`, started by the mod for each check. For images and PDFs that program runs `<plugin>/src/native/vision.js` with macOS's `osascript`.
+- It reads the data files, documents and images Claude touches and writes only under `.deid/` in your project: the mapping database, profile cards and de-identified copies.
 - It makes no network requests and sends nothing anywhere. The only text that leaves your machine is what Claude Code already sends to the model, after deid-guard has scrubbed it.
-- It adds one tool (`mcp__deid-guard__apply`), two commands, a short system prompt section that explains the workflow to Claude, and a status line entry.
+- It adds one tool (`mcp__deid-guard__apply`), three commands, a short system prompt section that explains the workflow to Claude, and a status line entry.
 
 ## Commands
 
-- `/deid-status`: list the data files deid-guard guards and their copies.
+- `/deid-status`: list the files deid-guard guards and their copies.
+- `/deid-allow NAME_000012`: stop masking a word taken for personal data in a document or image.
 - `/deid-reveal PATIENT_NO_000012`: show the original value in a **local toast only**. It is never sent to the model.
 
-## Limitations (v0.1)
+## Limitations
 
-- **Unstructured documents (txt, docx, pdf) are not handled.** Free-text cells inside tables are scrubbed only with the detectors and values already known from data files. A person's name typed into a prompt is sent as is unless it appears in a guarded data file.
-- Pasted images and PDFs that Claude reads natively are not inspected.
+- **A name without a cue is missed** in running text and images: `John called`, a bare list of names, a name tag in a photo. Names in a guarded table or found elsewhere are masked everywhere. On a small synthetic set, the rules found 15 of 20 Korean names written with few cues; do not treat the result as anonymised.
+- OCR misses what it cannot read: handwriting, small or blurred print, stamps, vertical text. Faces turned away from the camera, signatures, bar codes and QR codes are not masked.
+- A PDF of more than 100 pages, or one with a password, is refused.
+- Other document formats (`.doc`, `.hwp`, `.hwpx`, `.pptx`, `.rtf`, `.html`) are not handled: only the detectors and already known values apply to text taken from them.
+- A shell command that prints a document outside the project without naming it gets only the detectors and known values.
 - If one Bash command creates a data file and prints it right away, only the detectors apply to that output. The file is profiled before the next command.
 - In code repositories, JSON arrays of objects (test fixtures, for example) are profiled like any table, so a `name` field there may be masked until you clear the file.
 - The local transcript file (`~/.claude/projects/.../*.jsonl`) keeps original values in its screen-only fields (`toolUseResult`) and its input queue records (`queue-operation`). Those fields are not part of model requests.

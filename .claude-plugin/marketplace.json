@@ -8,7 +8,7 @@
     {
       "name": "deid-guard",
       "source": "./",
-      "description": "De-identifies personal data in tabular files (CSV, TSV, XLSX, JSON) before anything reaches the model. Korean and English."
+      "description": "De-identifies personal data in tables (CSV, TSV, XLSX, JSON), documents (TXT, Markdown, Word, PDF) and images before anything reaches the model. Korean and English."
     }
   ]
 }

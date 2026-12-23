@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deidlib.scrub import restore, scrub
+from deidlib.scrub import Scrubber, restore, scrub
 from deidlib.store import Store
 
 
@@ -75,6 +75,13 @@ class ScrubTest(unittest.TestCase):
     def test_clean_text_is_unchanged(self):
         text = "def f(x):\n    return x + 1  # 2024-01-01"
         self.assertEqual(scrub(self.store, text), (text, 0))
+
+    def test_spans_say_where_scrub_would_replace(self):
+        self.store.add_lookups("f", "x", [("서울특별시 강남구 테헤란로 1", "서울특별시 강남구"), ("홍길동", "NAME_000001")])
+        text = "홍길동이 서울특별시 강남구 테헤란로 1, 010-1234-5678"
+        self.assertEqual(sorted((text[a:b], new) for a, b, new in Scrubber(self.store).spans(text)), [
+            ("010-1234-5678", "PHONE_000001"), ("서울특별시 강남구 테헤란로 1", "서울특별시 강남구"), ("홍길동이", "NAME_000001이")])
+        self.assertEqual(self.store.reveal("PHONE_000001"), "010-1234-5678")
 
     def test_restore_known_tokens_only(self):
         token = self.store.pseudonym("PATIENT", "P-0012")

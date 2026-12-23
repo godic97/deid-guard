@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS lookups (
   file_id TEXT NOT NULL, column TEXT NOT NULL, surface TEXT NOT NULL, replacement TEXT NOT NULL,
   multiword INTEGER NOT NULL, PRIMARY KEY (file_id, column, surface)
 );
+CREATE TABLE IF NOT EXISTS allowed (surface TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS clean (digest TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS lookups_surface ON lookups (surface);
 """
 
@@ -105,6 +107,23 @@ class Store:
 
     def forget_file(self, file_id: str) -> None:
         self.db.execute("DELETE FROM lookups WHERE file_id = ?", (file_id,))
+
+    def allow(self, surface: str, column: str) -> int:
+        """Stop masking a value found in documents; masks of table columns stay."""
+        self.db.execute("INSERT OR IGNORE INTO allowed (surface) VALUES (?)", (surface,))
+        return self.db.execute("DELETE FROM lookups WHERE surface = ? AND column = ?", (surface, column)).rowcount
+
+    def is_allowed(self, surface: str) -> bool:
+        return self.db.execute("SELECT 1 FROM allowed WHERE surface = ?", (surface,)).fetchone() is not None
+
+    def lookup_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM lookups").fetchone()[0]
+
+    def mark_clean(self, digest: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO clean (digest) VALUES (?)", (digest,))
+
+    def is_clean(self, digest: str) -> bool:
+        return self.db.execute("SELECT 1 FROM clean WHERE digest = ?", (digest,)).fetchone() is not None
 
     def lookup(self, surface: str) -> Optional[str]:
         row = self.db.execute(

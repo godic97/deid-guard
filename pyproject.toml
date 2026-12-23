@@ -4,5 +4,5 @@ testpaths = ["src/tests"]
 
 [tool.mutmut]
 source_paths = ["src/deidlib"]
-also_copy = ["src/deid.py", "src/tests"]
+also_copy = ["src/deid.py", "src/native", "src/tests"]
 pytest_add_cli_args_test_selection = ["src/tests"]

@@ -131,7 +131,7 @@ class ScanTest(unittest.TestCase):
         write_patients(self.root / "sub" / "a.csv", n=12)
         (self.root / "notes.txt").write_text("not data")
         out = cli.scan(self.store, self.root)
-        self.assertEqual(out, {"files": ["sub/a.csv", "z.csv"], "errors": [], "truncated": False})
+        self.assertEqual(out, {"files": ["sub/a.csv", "z.csv"], "documents": 1, "errors": [], "truncated": False})
 
     def test_size_limit_is_inclusive(self):
         small = self.root / "a.csv"
@@ -146,7 +146,7 @@ class ScanTest(unittest.TestCase):
         write_patients(self.root / "z.csv", n=12)
         with mock.patch.object(cli, "MAX_SCAN_FILES", 1):
             out = cli.scan(self.store, self.root)
-        self.assertEqual(out, {"files": ["z.csv"], "errors": [], "truncated": True})
+        self.assertEqual(out, {"files": ["z.csv"], "documents": 0, "errors": [], "truncated": True})
 
     def test_unreadable_files_are_reported(self):
         (self.root / "bad.json").write_text("{")

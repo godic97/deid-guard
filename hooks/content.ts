@@ -5,13 +5,19 @@ export type Block = { type: string; [key: string]: unknown }
 export type Content = string | readonly Block[]
 
 const DATA_EXT = /\.(csv|tsv|xlsx|jsonl?)$/i
+const DOCUMENT_EXT = /\.(txt|md|markdown|docx)$/i
+const MEDIA_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|pdf)$/i
 const GENERATED = /(^|\/)\.deid\/(out|cards)\//i
 const STATE = /\.deid(?![\\/]+(out|cards)\b)|map\.sqlite/i
 const TOKEN = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_\d{6}\b/
 const PATH_IN_COMMAND =
-  /(['"])([^'"\n]*?\.(?:csv|tsv|xlsx|jsonl?))\1|([^\s'"()=;&|<>,]+\.(?:csv|tsv|xlsx|jsonl?))(?![\w.])/gi
+  /(['"])([^'"\n]*?\.(?:csv|tsv|xlsx|jsonl?|txt|md|markdown|docx))\1|([^\s'"()=;&|<>,]+\.(?:csv|tsv|xlsx|jsonl?|txt|md|markdown|docx))(?![\w.])/gi
 
 export const isDataFile = (path: string): boolean => DATA_EXT.test(path)
+export const isDocument = (path: string): boolean => DOCUMENT_EXT.test(path)
+export const isMedia = (path: string): boolean => MEDIA_EXT.test(path)
+/** Files whose content the engine reads before the model does. */
+export const isGuarded = (path: string): boolean => isDataFile(path) || isDocument(path) || isMedia(path)
 
 /** A path with `.` and `..` segments resolved and separators unified. */
 export function normalizePath(path: string): string {
@@ -78,4 +84,33 @@ export function withTexts(content: Content, texts: readonly string[]): Content {
     if (!Array.isArray(b.content)) return b
     return { ...b, content: b.content.map(x => (x?.type === 'text' ? { ...x, text: next() } : x)) }
   })
+}
+
+const isMediaBlock = (b: Block | undefined): boolean => b?.type === 'image' || b?.type === 'document'
+
+/** Every image and document block in a row, those inside tool results included, in order. */
+export function mediaOf(content: Content): Block[] {
+  if (typeof content === 'string') return []
+  return content.flatMap(b => {
+    if (isMediaBlock(b)) return [b]
+    if (b.type === 'tool_result' && Array.isArray(b.content)) return (b.content as Block[]).filter(isMediaBlock)
+    return []
+  })
+}
+
+export type MediaVerdict = { keep: boolean; note?: string }
+const UNCHECKED = '[deid-guard: an image or document was withheld because it could not be checked]'
+
+/** The content without the media the engine refused, each replaced by its note. No verdict means refused. */
+export function withMedia(content: Content, verdicts: readonly MediaVerdict[]): Content {
+  if (typeof content === 'string') return content
+  let i = 0
+  const judge = (b: Block): Block => {
+    if (!isMediaBlock(b)) return b
+    const verdict = verdicts[i++]
+    return verdict?.keep === true ? b : { type: 'text', text: verdict?.note ?? UNCHECKED }
+  }
+  return content.map(b =>
+    b.type === 'tool_result' && Array.isArray(b.content) ? { ...b, content: (b.content as Block[]).map(judge) } : judge(b),
+  )
 }

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .detectors import find_all
 from .store import SPAN_RE, Store
@@ -57,6 +57,17 @@ class Scrubber:
             if hits:
                 return "_".join(parts), hits
         return span, 0
+
+    def spans(self, text: str) -> List[Tuple[int, int, str]]:
+        """(start, end, replacement) of what scrub would replace, for masking in place."""
+        out = [(m.start(), m.end(), replacement) for surface, replacement in self.multiword
+               for m in re.finditer(re.escape(surface), text)]
+        out += [(m.start, m.end, self.store.pseudonym(m.kind, m.norm, raw=m.value)) for m in find_all(text)]
+        for m in SPAN_RE.finditer(text):
+            new, n = self._replace_span(m.group(0))
+            if n:
+                out.append((m.start(), m.end(), new))
+        return out
 
     def scrub(self, text: str) -> Tuple[str, int]:
         hits = 0

@@ -186,6 +186,76 @@ describe('conversation rows', () => {
   })
 })
 
+const png = (data: string) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data } })
+
+describe('images and documents', () => {
+  test('Read of an image or a Word file reads the masked copy', async ($, on) => {
+    fakeEngine(on, { guard: arg => ({ read_path: `/p/.deid/out/${arg?.split('/').pop()}` }) })
+    const read: string[] = []
+    on('tool.call', { tool: 'Read' }, ($, e) => {
+      read.push(e.file_path)
+      return { result: 'x' }
+    })
+    await $.tool.call({ tool: 'Read', file_path: '/p/scan.PNG' })
+    await $.tool.call({ tool: 'Read', file_path: '/p/memo.docx' })
+    expect(read).toEqual(['/p/.deid/out/scan.PNG', '/p/.deid/out/memo.docx'])
+  })
+
+  test('a refused image gives way to its note, a clean one stays', async ($, on) => {
+    const calls = fakeEngine(on, {
+      media: () => ({ blocks: [{ keep: true }, { keep: false, note: 'masked copy: x.png' }] }),
+      scrub: (_, input) => ({ texts: input?.texts ?? [], hits: 0 }),
+    })
+    let stored: unknown
+    on('session.append', ($, e, next) => {
+      stored = e.message.content
+      return next(e)
+    })
+    await $.session.append({
+      message: { type: 'user', content: [png('AA'), { type: 'tool_result', tool_use_id: 't', content: [png('BB')] }] as never },
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'Read' },
+      uuid: 'row-1',
+    })
+    expect((calls.find(c => c.cmd === 'media')?.input as { blocks: unknown[] }).blocks).toEqual([png('AA'), png('BB')])
+    expect(stored).toEqual([
+      png('AA'),
+      { type: 'tool_result', tool_use_id: 't', content: [{ type: 'text', text: 'masked copy: x.png' }] },
+    ])
+  })
+
+  test('an image is withheld when the engine fails, in a typed prompt too', async ($, on) => {
+    fakeEngine(on, { media: () => ({ error: 'boom' }), scrub: (_, input) => ({ texts: input?.texts ?? [], hits: 0 }) })
+    let stored = ''
+    on('session.append', ($, e, next) => {
+      stored = JSON.stringify(e.message.content)
+      return next(e)
+    })
+    await $.session.append({
+      message: { type: 'user', content: [{ type: 'text', text: 'look' }, png('AA')] as never },
+      door: 'prompt',
+      origin: { kind: 'composer' } as never,
+      uuid: 'row-1',
+    })
+    expect(stored).not.toContain('AA')
+    expect(stored).toContain('withheld')
+    expect(stored).toContain('look')
+  })
+
+  test('only typed prompts are searched for names', async ($, on) => {
+    const calls = fakeEngine(on, { scrub: (_, input) => ({ texts: input?.texts ?? [], hits: 0 }) })
+    for (const door of ['prompt', 'tool-result'] as const) {
+      await $.session.append({
+        message: { type: 'user', content: [{ type: 'text', text: 'x' }] },
+        door,
+        origin: { kind: 'tool', tool: 'Bash' },
+        uuid: door,
+      })
+    }
+    expect(calls.filter(c => c.cmd === 'scrub').map(c => (c.input as { typed?: boolean }).typed)).toEqual([true, undefined])
+  })
+})
+
 describe('other tools', () => {
   test('a search over an existing data file that cannot be profiled is refused', async ($, on) => {
     fakeEngine(on, { guard: () => ({ error: 'engine unavailable' }) })

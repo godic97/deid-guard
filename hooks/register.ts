@@ -1,7 +1,8 @@
-// deid-guard: keeps personal data in tabular files away from the model.
+// deid-guard: keeps personal data in data files, documents and images away from the model.
 //
 // Data files are read through a profile card until the user decides how to
-// treat each column, then through a de-identified copy. Every row the model
+// treat each column, then through a de-identified copy. Images and PDFs are
+// read through a copy with personal data painted over. Every row the model
 // will read is scrubbed against the values the engine knows. The engine is
 // the Python program in ../engine; nothing here leaves the machine.
 import type { EngineInterface, Register } from 'claude-code'
@@ -11,8 +12,12 @@ import {
   tokensIn,
   isDataFile,
   isGeneratedPath,
+  isGuarded,
+  mediaOf,
+  type MediaVerdict,
   textsOf,
   touchesState,
+  withMedia,
   withTexts,
 } from './content'
 
@@ -28,7 +33,7 @@ const DENY_STATE =
 const DENY_ENGINE =
   'deid-guard: the engine runs only through the plugin, so that unmasking always needs the user. ' +
   'Use mcp__deid-guard__apply.'
-const RUNS_ENGINE = /deid\.py|deidlib/
+const RUNS_ENGINE = /deid\.py|deidlib|native\/vision\.js/
 // Rows a person typed. They pass even when the engine is down, so the user
 // can still talk to Claude about the problem.
 const TYPED_DOORS = new Set(['prompt', 'command'])
@@ -46,6 +51,8 @@ const SYSTEM_NOTE = `deid-guard is active in this session. Tabular data files (.
 - Reading a data file you have not cleared returns a profile card (column names, types, shapes) instead of values.
 - From the card, judge which columns identify a person, ask the user with AskUserQuestion how to treat them, then call mcp__deid-guard__apply with the decisions.
 - After that, reading the file returns the de-identified copy under .deid/out/. Run analysis code against that copy.
+- Names, addresses, birth dates and IDs in documents (.txt, .md, .docx) come to you as tokens; a .docx reads as its text.
+- Images and PDFs come with personal data and faces painted black. When one was withheld, its note names the masked copy to Read.
 - Values like PATIENT_NO_000012 or PHONE_000003 are stable pseudonyms: equal tokens mean equal originals, so joins and counts still work. Never try to recover originals; the user can see them with /deid-reveal.
 - Everything under .deid/ except out/ and cards/ is off limits.`
 
@@ -126,6 +133,19 @@ async function guardOrRefuse($: EngineInterface, paths: readonly string[]): Prom
   return undefined
 }
 
+/** The row's content without the images and documents that may not be sent. */
+async function checkMedia($: EngineInterface, content: Content): Promise<Content> {
+  const blocks = mediaOf(content)
+  if (!blocks.length) return content
+  let verdicts: MediaVerdict[] = []
+  try {
+    if (engineReady) verdicts = (await engine($, ['media'], { blocks })).blocks as MediaVerdict[]
+  } catch {
+    // No verdict: every block is dropped.
+  }
+  return withMedia(content, verdicts)
+}
+
 /** Text from a file or the model, made safe to show in a dialog line. */
 function forDialog(text: string, max: number): string {
   const flat = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim()
@@ -157,13 +177,19 @@ export const register: Register = (on, options) => {
       argumentHint: '<TOKEN>',
       immediate: true,
     })
+    await $.command.register({
+      name: 'deid-allow',
+      description: 'Stop masking a word deid-guard took for personal data in a document or image',
+      argumentHint: '<TOKEN>',
+      immediate: true,
+    })
     await $.command.register({ name: 'deid-status', description: 'List the data files deid-guard guards' })
     try {
       await engine($, ['ping'])
       engineReady = true
       $.ui.status('deid-guard: scanning data files…')
       const scanned = await engine($, ['scan'])
-      $.ui.status(`deid-guard: ${scanned.files.length} data file(s) guarded`)
+      $.ui.status(`deid-guard: ${scanned.files.length} data file(s), ${scanned.documents ?? 0} document(s) guarded`)
     } catch (err) {
       engineReady = false
       $.ui.status('deid-guard: ENGINE UNAVAILABLE, nothing is scrubbed')
@@ -187,14 +213,14 @@ export const register: Register = (on, options) => {
     if (paths.some(touchesState)) return { deny: DENY_STATE }
     const tool = String(e.tool)
     if (tool === 'Read' || tool === 'Bash' || tool.startsWith('mcp__deid-guard__')) return next(e)
-    const refused = await guardOrRefuse($, paths.filter(p => p !== input.command && isDataFile(p)))
+    const refused = await guardOrRefuse($, paths.filter(p => p !== input.command && isGuarded(p)))
     return refused ? { deny: refused } : next(e)
   }).catch(() => ({ deny: DENY_STATE }))
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const real = await realPathOf($, e.file_path)
     if (touchesState(real)) return { deny: DENY_STATE }
-    if (!isDataFile(real) || isGeneratedPath(real)) return next(e)
+    if (!isGuarded(real) || isGeneratedPath(real)) return next(e)
     if (!engineReady) return { deny: failure(e.file_path, new Error('engine unavailable')) }
     return next({ ...e, file_path: await readPathFor($, real) })
   }).catch(($, e, next) => ({ deny: failure('this data file', next.error) }))
@@ -266,27 +292,28 @@ export const register: Register = (on, options) => {
   on('prompt.mention', async ($, e, next) => {
     const real = await realPathOf($, e.path)
     if (touchesState(real)) return { deny: DENY_STATE }
-    if (!isDataFile(real) || isGeneratedPath(real)) return next(e)
+    if (!isGuarded(real) || isGeneratedPath(real)) return next(e)
     return next({ ...e, path: await readPathFor($, real) })
   }).catch(($, e, next) => ({ deny: failure('the mentioned data file', next.error) }))
 
   // Every row the model reads: prompts, tool results, notes, hook output.
   on('session.append', async ($, e, next) => {
     if (SKIP_DOORS.has(e.door)) return next(e)
-    const content = e.message.content as unknown as Content
-    if (!engineReady) {
-      if (TYPED_DOORS.has(e.door)) return next(e)
-      const withheld = withTexts(content, textsOf(content).map(() => WITHHELD)) as unknown as typeof e.message.content
-      return next({ ...e, message: { ...e.message, content: withheld } })
-    }
+    const given = e.message.content as unknown as Content
+    const pass = (content: Content) =>
+      content === given ? next(e) : next({ ...e, message: { ...e.message, content: content as unknown as typeof e.message.content } })
+    // A media block can be dropped here but not changed, so one with personal data gives way to a note.
+    const content = await checkMedia($, given)
     const texts = textsOf(content)
-    if (!texts.some(t => t.trim())) return next(e)
-    const scrubbed = await engine($, ['scrub'], { texts })
-    if (!scrubbed.hits) return next(e)
-    const rewritten = withTexts(content, scrubbed.texts) as unknown as typeof e.message.content
-    return next({ ...e, message: { ...e.message, content: rewritten } })
+    if (!engineReady) {
+      if (TYPED_DOORS.has(e.door)) return pass(content)
+      return pass(withTexts(content, texts.map(() => WITHHELD)))
+    }
+    if (!texts.some(t => t.trim())) return pass(content)
+    const scrubbed = await engine($, ['scrub'], e.door === 'prompt' ? { texts, typed: true } : { texts })
+    return pass(scrubbed.hits ? withTexts(content, scrubbed.texts) : content)
   }).catch(($, e, next) => {
-    const content = e.message.content as unknown as Content
+    const content = withMedia(e.message.content as unknown as Content, [])
     const withheld = withTexts(content, textsOf(content).map(() => WITHHELD)) as unknown as typeof e.message.content
     return next({ ...e, message: { ...e.message, content: withheld } })
   })
@@ -306,6 +333,18 @@ export const register: Register = (on, options) => {
     $.ui.toast(revealed.raw == null ? `deid-guard: no such token ${token}` : `${token} = ${revealed.raw}`, {
       timeoutMs: 20_000,
     })
+    return {}
+  })
+
+  on('command.run', { command: 'deid-allow' }, async ($, e) => {
+    const token = e.args.trim()
+    const allowed = await engine($, ['allow', token])
+    $.ui.toast(
+      allowed.allowed
+        ? `deid-guard: "${allowed.raw}" is no longer masked`
+        : `deid-guard: ${token} does not come from a document, so it stays masked`,
+      { timeoutMs: 20_000 },
+    )
     return {}
   })
 

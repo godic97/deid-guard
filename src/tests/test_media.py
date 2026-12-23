@@ -1,0 +1,223 @@
+import base64
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from deidlib import media
+from deidlib.documents import learn
+from deidlib.guard import guard
+from deidlib.store import Store
+
+
+def page(*lines, faces=()):
+    """A 1000x1000 page; each line is (text, x, y), 10 pixels a character and 20 high."""
+    words = []
+    for i, (text, x, y) in enumerate(lines):
+        at = 0
+        for part in text.split(" "):
+            words.append({"line": i, "start": at, "text": part, "box": [x + 10 * at, y, 10 * len(part), 20]})
+            at += len(part) + 1
+    return {"image": "page-1.png", "width": 1000, "height": 1000, "words": words, "faces": [list(f) for f in faces]}
+
+
+class MediaCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name).resolve()
+        self.store = Store(self.root)
+        self.pages, self.calls, self.job = [], [], None
+        patch = mock.patch("deidlib.media._helper", side_effect=self.helper)
+        patch.start()
+        self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DEID_GUARD_IMAGES", None)
+
+    def tearDown(self):
+        self.store.close()
+        self.dir.cleanup()
+
+    def helper(self, command, path, *rest):
+        self.calls.append(command)
+        if command == "read":
+            return {"pages": self.pages}
+        self.job = json.loads(Path(path).read_text(encoding="utf-8"))
+        Path(self.job["out"]).write_bytes(b"masked")
+        return {"ok": True}
+
+    def image(self, name="scan.png", data=b"raw"):
+        p = self.root / name
+        p.write_bytes(data)
+        return p
+
+    def masked_words(self):
+        """The words whose centre a painted box covers."""
+        out = []
+        for p, painted in zip(self.pages, self.job["pages"]):
+            for w in p["words"]:
+                cx, cy = w["box"][0] + w["box"][2] / 2, w["box"][1] + w["box"][3] / 2
+                if any(x <= cx <= x + bw and y <= cy <= y + bh for x, y, bw, bh in painted["boxes"]):
+                    out.append(w["text"])
+        return out
+
+    def block(self, data=b"raw", media_type="image/png"):
+        return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": base64.b64encode(data).decode()}}
+
+
+class MaskFileTest(MediaCase):
+    def test_only_the_words_with_personal_data_are_painted(self):
+        self.pages = [page(("성명: 홍길동 연락처: 010-1234-5678", 10, 900), ("진단 고혈압", 10, 800))]
+        out = guard(self.store, self.root, self.image())
+        self.assertEqual(out, {"status": "media", "file": "scan.png", "read_path": str(self.root / ".deid/out/scan.png")})
+        self.assertEqual(self.masked_words(), ["홍길동", "010-1234-5678"])
+        self.assertEqual(self.store.lookup("홍길동"), "NAME_000001")
+
+    def test_a_clean_image_is_read_as_it_is(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        p = self.image()
+        self.assertEqual(guard(self.store, self.root, p)["read_path"], str(p))
+        self.assertEqual(self.calls, ["read"])
+
+    def test_cells_under_and_beside_labels(self):
+        self.pages = [page(("성명", 10, 900), ("진단", 200, 900), ("담당의", 400, 900),
+                           ("차은우", 10, 850), ("정상", 200, 850), ("탁재훈", 400, 850),
+                           ("환자번호", 10, 500), ("A1023", 200, 500), ("주소", 10, 400), ("역삼동 우리집 앞", 200, 400))]
+        guard(self.store, self.root, self.image())
+        self.assertEqual(self.masked_words(), ["차은우", "탁재훈", "A1023", "역삼동", "우리집", "앞"])
+
+    def test_known_values_are_masked_without_a_label(self):
+        learn(self.store, "f", "성명: 탁재훈")
+        self.pages = [page(("탁재훈", 10, 900))]
+        guard(self.store, self.root, self.image())
+        self.assertEqual(self.masked_words(), ["탁재훈"])
+
+    def test_faces_are_painted_with_a_margin_inside_the_page(self):
+        self.pages = [page(faces=[(0, 100, 100, 100)])]
+        guard(self.store, self.root, self.image("a.jpg"))
+        self.assertEqual(self.job["pages"][0]["boxes"], [[0, 75, 125, 150]])
+        self.assertTrue(self.job["out"].endswith("a.jpg.png"))
+
+    def test_an_unchanged_image_is_checked_again_only_after_new_values_are_known(self):
+        self.pages = [page(("탁재훈", 10, 900))]
+        p = self.image()
+        self.assertEqual(guard(self.store, self.root, p)["read_path"], str(p))
+        guard(self.store, self.root, p)
+        self.assertEqual(self.calls, ["read"])
+        learn(self.store, "f", "성명: 탁재훈")
+        self.assertNotEqual(guard(self.store, self.root, p)["read_path"], str(p))
+
+    def test_an_allowed_word_is_not_painted(self):
+        self.store.allow("홍길동", "#document")
+        self.pages = [page(("성명: 홍길동", 10, 900))]
+        p = self.image()
+        self.assertEqual(guard(self.store, self.root, p)["read_path"], str(p))
+
+    def test_no_rendered_page_is_left_behind(self):
+        self.pages = [page(("성명: 홍길동", 10, 900))]
+        guard(self.store, self.root, self.image())
+        self.assertEqual([p.name for p in (self.root / ".deid/state").glob("media-*")], [])
+
+    def test_the_user_can_choose_to_send_images_unchecked(self):
+        os.environ["DEID_GUARD_IMAGES"] = "allow"
+        p = self.image()
+        self.assertEqual(guard(self.store, self.root, p)["read_path"], str(p))
+        self.assertEqual(media.check_block(self.store, self.root, self.block()), {"keep": True})
+        self.assertEqual(self.calls, [])
+
+
+class CheckBlockTest(MediaCase):
+    def check(self, block):
+        return media.check_block(self.store, self.root, block)
+
+    def test_a_block_with_personal_data_gives_way_to_a_note_naming_the_copy(self):
+        self.pages = [page(("성명: 홍길동", 10, 900))]
+        out = self.check(self.block())
+        self.assertFalse(out["keep"])
+        self.assertNotIn("홍길동", out["note"])
+        self.assertIn("NAME_000001", out["note"])
+        copy = out["note"].split("Read ")[1].split(" for ")[0]
+        self.assertEqual((self.root / copy).read_bytes(), b"masked")
+
+    def test_a_masked_copy_passes_without_a_second_check(self):
+        self.pages = [page(("성명: 홍길동", 10, 900))]
+        self.check(self.block())
+        self.calls.clear()
+        self.assertEqual(self.check(self.block(b"masked")), {"keep": True})
+        self.assertEqual(self.calls, [])
+
+    def test_a_clean_block_is_kept(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        self.assertEqual(self.check(self.block()), {"keep": True})
+
+    def test_a_check_goes_stale_when_new_values_are_known(self):
+        self.pages = [page(("탁재훈", 10, 900))]
+        self.assertTrue(self.check(self.block())["keep"])
+        learn(self.store, "f", "성명: 탁재훈")
+        self.assertFalse(self.check(self.block())["keep"])
+
+    def test_what_cannot_be_checked_is_withheld(self):
+        self.assertFalse(self.check({"type": "image", "source": {"type": "url", "url": "https://x"}})["keep"])
+        self.assertFalse(self.check({"type": "image"})["keep"])
+        self.assertFalse(self.check(self.block(media_type="image/unknown"))["keep"])
+        with mock.patch("deidlib.media._helper", side_effect=media.MediaError("no local text recognition")):
+            out = self.check(self.block())
+        self.assertFalse(out["keep"])
+        self.assertIn("no local text recognition", out["note"])
+
+    def test_a_text_document_is_scrubbed(self):
+        block = {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "전화 010-1234-5678"}}
+        self.assertEqual(self.check(block), {"keep": False, "note": "전화 PHONE_000001"})
+
+
+class UnsupportedSystemTest(unittest.TestCase):
+    def test_without_local_recognition_the_error_names_the_way_out(self):
+        with mock.patch("deidlib.media.available", return_value=False), self.assertRaises(media.MediaError) as e:
+            media._helper("read", "x")
+        self.assertIn("DEID_GUARD_IMAGES=allow", str(e.exception))
+
+
+DRAW = """
+ObjC.import('AppKit'); ObjC.import('PDFKit')
+function run([png, pdf]) {
+  const im = $.NSImage.alloc.initWithSize($.NSMakeSize(600, 200)); im.lockFocus
+  $.NSColor.whiteColor.set; $.NSRectFill($.NSMakeRect(0, 0, 600, 200))
+  const a = $.NSDictionary.dictionaryWithObjectForKey($.NSFont.systemFontOfSize(24), $.NSFontAttributeName)
+  $('성명: 홍길동').drawAtPointWithAttributes($.NSMakePoint(20, 130), a)
+  $('Phone 010-1234-5678').drawAtPointWithAttributes($.NSMakePoint(20, 60), a)
+  im.unlockFocus
+  $.NSBitmapImageRep.imageRepWithData(im.TIFFRepresentation).representationUsingTypeProperties(4, $()).writeToFileAtomically(png, true)
+  const d = $.PDFDocument.alloc.init; d.insertPageAtIndex($.PDFPage.alloc.initWithImage(im), 0); d.writeToFile(pdf)
+}
+"""
+
+
+@unittest.skipUnless(media.available(), "needs macOS")
+class RealRecognitionTest(unittest.TestCase):
+    def test_a_drawn_form_is_masked_as_an_image_and_as_a_pdf(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            png, pdf = root / "form.png", root / "form.pdf"
+            subprocess.run(["osascript", "-l", "JavaScript", "-e", DRAW, str(png), str(pdf)], check=True)
+            store = Store(root)
+            try:
+                for source in (png, pdf):
+                    with self.subTest(source.name):
+                        out = Path(guard(store, root, source)["read_path"])
+                        self.assertNotEqual(out, source)
+                        work = root / ("again-" + source.name)
+                        work.mkdir()
+                        text = " ".join(w["text"] for p in media._helper("read", str(out), str(work))["pages"] for w in p["words"])
+                        self.assertNotIn("길동", text)
+                        self.assertNotIn("1234", text)
+                        self.assertIn("Phone", text)
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
