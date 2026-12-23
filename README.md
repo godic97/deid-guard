@@ -105,6 +105,7 @@ To use another Python (default `python3`), set `DEID_GUARD_PYTHON`, for example 
 - OCR misses what it cannot read: handwriting, small or blurred print, stamps, vertical text. Faces turned away from the camera, signatures, bar codes and QR codes are not masked.
 - A PDF of more than 100 pages, or one with a password, is refused.
 - Other document formats (`.doc`, `.hwp`, `.hwpx`, `.pptx`, `.rtf`, `.html`) are not handled: only the detectors and already known values apply to text taken from them.
+- An image or PDF that a shell command names is read first so its values are known. When that fails (a locked PDF, or no OCR on this system) the command still runs, and its output gets only the detectors and known values.
 - A shell command that prints a document outside the project without naming it gets only the detectors and known values.
 - If one Bash command creates a data file and prints it right away, only the detectors apply to that output. The file is profiled before the next command.
 - In code repositories, JSON arrays of objects (test fixtures, for example) are profiled like any table, so a `name` field there may be masked until you clear the file.

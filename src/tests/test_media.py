@@ -98,14 +98,32 @@ class MaskFileTest(MediaCase):
 
     def test_a_name_with_a_cue_on_a_later_page_is_masked_on_the_first(self):
         self.pages = [page(("탁재훈", 10, 900)), page(("성명: 탁재훈", 10, 900))]
-        guard(self.store, self.root, self.image("a.pdf"))
+        guard(self.store, self.root, self.image("a.pdf", b"%PDF-1.4"))
         self.assertEqual(self.masked_words(), ["탁재훈", "탁재훈"])
 
     def test_a_pdf_is_always_read_through_its_redrawn_copy(self):
         self.pages = [page(("Build passed", 10, 900))]
-        out = guard(self.store, self.root, self.image("a.pdf"))
+        out = guard(self.store, self.root, self.image("a.pdf", b"%PDF-1.4"))
         self.assertEqual(out["read_path"], str(self.root / ".deid/out/a.pdf"))
         self.assertEqual(self.calls, ["read", "mask"])
+
+    def test_a_pdf_with_an_image_name_is_still_redrawn(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        p = self.image("scan.png", b"%PDF-1.4")
+        self.assertNotEqual(guard(self.store, self.root, p)["read_path"], str(p))
+
+    def test_masks_that_change_during_a_check_make_it_stale(self):
+        self.pages = [page(("탁재훈", 10, 900))]
+        p, real = self.image(), Store.mark_clean
+
+        def another_session(store, digest):
+            learn(store, "f", "성명: 탁재훈")
+            real(store, digest)
+
+        with mock.patch.object(Store, "mark_clean", another_session):
+            guard(self.store, self.root, p)
+        self.assertFalse(media.check_block(self.store, self.root, self.block())["keep"])
+        self.assertNotEqual(guard(self.store, self.root, p)["read_path"], str(p))
 
     def test_faces_are_painted_with_a_margin_inside_the_page(self):
         self.pages = [page(faces=[(0, 100, 100, 100)])]
@@ -173,7 +191,7 @@ class CheckBlockTest(MediaCase):
 
     def test_a_clean_pdf_block_is_withheld_for_its_redrawn_copy(self):
         self.pages = [page(("Build passed", 10, 900))]
-        out = self.check(self.block(media_type="application/pdf"))
+        out = self.check(self.block(b"%PDF-1.4", "application/pdf"))
         self.assertFalse(out["keep"])
         self.assertIn(".pdf for the copy", out["note"])
         self.assertTrue(self.check(self.block(b"masked", "application/pdf"))["keep"])

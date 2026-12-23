@@ -8,6 +8,7 @@ from deidlib import cli
 from deidlib.apply import load_state
 from deidlib.documents import DOCUMENT_KEY, docx_text, learn
 from deidlib.guard import guard
+from deidlib.media import Masked
 from deidlib.scrub import scrub
 from deidlib.store import Store
 
@@ -110,7 +111,7 @@ class DocumentTest(unittest.TestCase):
         pdf.write_bytes(b"%PDF")
         self.store.commit()
         with mock.patch("deidlib.guard.pdf_text", return_value="성명: 김서연"), \
-                mock.patch("deidlib.guard.mask_file", return_value=[]) as mask:
+                mock.patch("deidlib.guard.mask_file", return_value=Masked(False, [], 1)) as mask:
             self.assertEqual(cli.run(["learn", str(pdf), "--root", str(self.root)]), {"ok": True})
         self.assertEqual(mask.call_count, 1)
         self.assertEqual(scrub(self.store, "김서연")[0], "NAME_000001")

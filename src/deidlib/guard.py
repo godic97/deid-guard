@@ -6,7 +6,7 @@ from typing import Dict
 
 from .apply import apply_decisions, load_state, save_state
 from .documents import document_text, is_document, learn, write_copy
-from .media import allowed_unchecked, copy_path, is_media, is_pdf, mask_file, pdf_text
+from .media import allowed_unchecked, copy_path, is_media, mask_file, pdf_text
 from .profile import file_id, fingerprint, profile_file, register_json_leaves, rel_path
 from .store import Store
 from .tables import NotTabular
@@ -50,8 +50,9 @@ def guard_media(store: Store, root: Path, path: Path) -> Dict:
             and Path(state.get("read_path", "")).exists():
         return {"status": "media", "file": rel, "read_path": state["read_path"]}
     out = copy_path(root, rel)
-    read = out if mask_file(store, fid, path, out) or is_pdf(path) else path
-    save_state(root, fid, {"file": rel, "fingerprint": current, "media": True, "known": store.generation(),
+    masked = mask_file(store, fid, path, out)
+    read = out if masked.copied else path
+    save_state(root, fid, {"file": rel, "fingerprint": current, "media": True, "known": masked.generation,
                            "read_path": str(read), "outputs": [str(read.relative_to(root))] if read == out else []})
     return {"status": "media", "file": rel, "read_path": str(read)}
 

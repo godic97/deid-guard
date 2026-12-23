@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from .documents import DOCUMENT_KEY, replacement
 from .personal import Finding, find_personal, is_name
@@ -41,8 +41,8 @@ def is_media(path: str) -> bool:
     return str(path).lower().endswith(MEDIA_EXTENSIONS)
 
 
-def is_pdf(path) -> bool:
-    return str(path).lower().endswith(".pdf")
+def is_pdf(data: bytes) -> bool:
+    return b"%PDF-" in data[:1024]
 
 
 def allowed_unchecked() -> bool:
@@ -181,12 +181,18 @@ def _pad(box: List[float], page: Dict, ratio: float = 0.12) -> List[float]:
 # --- files and message blocks --------------------------------------------------
 
 
-def _digest(store: Store, data: bytes) -> str:
-    """Identifies checked bytes. New known values make an old check stale."""
-    return f"{hashlib.sha256(data).hexdigest()}:{store.generation()}"
+def _digest(data: bytes, generation: int) -> str:
+    """Identifies bytes checked against one generation of masks; a later one makes the check stale."""
+    return f"{hashlib.sha256(data).hexdigest()}:{generation}"
 
 
-def mask_file(store: Store, fid: str, source: Path, out: Path) -> List[str]:
+class Masked(NamedTuple):
+    copied: bool  # whether out was written; if not, the file is clean as it is
+    tokens: List[str]
+    generation: int  # of the masks it was checked against
+
+
+def mask_file(store: Store, fid: str, source: Path, out: Path) -> Masked:
     """Write a masked copy of an image or PDF to out and say what it hides.
 
     A clean image gets no copy. A PDF always does: OCR sees the page, not the
@@ -194,16 +200,20 @@ def mask_file(store: Store, fid: str, source: Path, out: Path) -> List[str]:
     """
     work = Path(tempfile.mkdtemp(prefix="media-", dir=str(store.dir / "state")))
     try:
-        pages = _helper("read", str(Path(source).resolve()), str(work))["pages"]
+        # What is checked is this snapshot, whatever another process does to the file or the masks meanwhile.
+        data = Path(source).read_bytes()
+        snapshot = work / ("source.pdf" if is_pdf(data) else "source" + Path(source).suffix)
+        snapshot.write_bytes(data)
+        pages = _helper("read", str(snapshot), str(work))["pages"]
         # Twice: a name with a cue on the last page is masked without one on the first.
         learned: Dict[str, str] = {}
         for page in pages:
             _page_findings(store, Scrubber(store), page, learned)
         store.add_lookups(fid, DOCUMENT_KEY, learned.items())
         store.commit()
-        scrubber = Scrubber(store)
+        generation, scrubber = store.generation(), Scrubber(store)
         found = [_page_findings(store, scrubber, page, learned) for page in pages]
-        copy = is_pdf(source) or any(found)
+        copy = is_pdf(data) or any(found)
         tokens = [t for page in found for _, t in page]
         if copy:
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -211,8 +221,8 @@ def mask_file(store: Store, fid: str, source: Path, out: Path) -> List[str]:
             job.write_text(json.dumps({"out": str(out), "pages": [
                 {"image": p["image"], "boxes": [b for b, _ in boxes]} for p, boxes in zip(pages, found)]}), encoding="utf-8")
             _helper("mask", str(job))
-        store.mark_clean(_digest(store, (out if copy else Path(source)).read_bytes()))
-        return list(dict.fromkeys(tokens))
+        store.mark_clean(_digest(out.read_bytes() if copy else data, generation))
+        return Masked(copy, list(dict.fromkeys(tokens)), generation)
     finally:
         shutil.rmtree(str(work), ignore_errors=True)
 
@@ -237,7 +247,7 @@ def check_block(store: Store, root: Path, block: Dict) -> Dict:
     if source.get("type") != "base64":
         return {"keep": False, "note": "[deid-guard: an image or document given by link was withheld; it cannot be checked locally]"}
     data = base64.b64decode(source.get("data", ""))
-    if store.is_clean(_digest(store, data)):
+    if store.is_clean(_digest(data, store.generation())):
         return {"keep": True}
     suffix = SUFFIX.get(source.get("media_type", ""))
     if suffix is None:
@@ -248,13 +258,13 @@ def check_block(store: Store, root: Path, block: Dict) -> Dict:
         original = temp / ("in" + suffix)
         original.write_bytes(data)
         out = copy_path(root, f"media/{name}{suffix}")
-        tokens = mask_file(store, f"#media-{name}", original, out)
+        copied, tokens, _ = mask_file(store, f"#media-{name}", original, out)
     except Exception as e:
         reason = str(e) if isinstance(e, MediaError) else type(e).__name__
         return {"keep": False, "note": f"[deid-guard: an image or document was withheld: {reason}]"}
     finally:
         shutil.rmtree(str(temp), ignore_errors=True)
-    if not tokens and suffix != ".pdf":
+    if not copied:
         return {"keep": True}
     masked = f"Masked: {', '.join(tokens[:30])}" if tokens else "Nothing personal was seen on its pages"
     return {"keep": False, "note": (
