@@ -1,7 +1,7 @@
 import base64
 import json
 import os
-import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +11,10 @@ from deidlib import media
 from deidlib.documents import learn
 from deidlib.guard import guard
 from deidlib.store import Store
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def page(*lines, faces=()):
@@ -47,10 +51,11 @@ class MediaCase(unittest.TestCase):
         if command == "read":
             return {"pages": self.pages}
         self.job = json.loads(Path(path).read_text(encoding="utf-8"))
-        Path(self.job["out"]).write_bytes(b"masked")
+        for p in self.job["pages"]:
+            Path(p["out"]).write_bytes(PNG + b"masked")
         return {"ok": True}
 
-    def image(self, name="scan.png", data=b"raw"):
+    def image(self, name="scan.png", data=PNG):
         p = self.root / name
         p.write_bytes(data)
         return p
@@ -65,7 +70,7 @@ class MediaCase(unittest.TestCase):
                     out.append(w["text"])
         return out
 
-    def block(self, data=b"raw", media_type="image/png"):
+    def block(self, data=PNG, media_type="image/png"):
         return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": base64.b64encode(data).decode()}}
 
 
@@ -107,6 +112,14 @@ class MaskFileTest(MediaCase):
         self.assertEqual(out["read_path"], str(self.root / ".deid/out/a.pdf"))
         self.assertEqual(self.calls, ["read", "mask"])
 
+    def test_a_format_that_can_hold_more_than_the_page_seen_is_redrawn(self):
+        self.pages = [page(("Build passed", 10, 900))]
+        for name, data, redrawn in (("a.gif", b"GIF89a", True), ("a.tiff", b"II*\0", True), ("a.webp", b"RIFF0000WEBP", True),
+                                    ("a.png", PNG, False), ("a.jpg", b"\xff\xd8\xff\xe0", False)):
+            with self.subTest(name):
+                p = self.image(name, data)
+                self.assertEqual(guard(self.store, self.root, p)["read_path"] != str(p), redrawn)
+
     def test_a_pdf_by_name_or_by_content_is_redrawn(self):
         self.pages = [page(("Build passed", 10, 900))]
         for name, data in (("scan.png", b"%PDF-1.4"), ("late.pdf", b" " * 2000 + b"%PDF-1.4")):
@@ -131,7 +144,7 @@ class MaskFileTest(MediaCase):
         self.pages = [page(faces=[(0, 100, 100, 100)])]
         guard(self.store, self.root, self.image("a.jpg"))
         self.assertEqual(self.job["pages"][0]["boxes"], [[0, 75, 125, 150]])
-        self.assertTrue(self.job["out"].endswith("a.jpg.png"))
+        self.assertTrue(self.job["pages"][0]["out"].endswith("a.jpg.png"))
 
     def test_an_unchanged_image_is_checked_again_only_after_new_values_are_known(self):
         self.pages = [page(("탁재훈", 10, 900))]
@@ -162,6 +175,10 @@ class MaskFileTest(MediaCase):
 
 
 class CheckBlockTest(MediaCase):
+    def copy(self, out):
+        """The bytes of the copy a note names."""
+        return (self.root / out["note"].split("Read ")[1].split(" for ")[0]).read_bytes()
+
     def check(self, block):
         return media.check_block(self.store, self.root, block)
 
@@ -171,14 +188,13 @@ class CheckBlockTest(MediaCase):
         self.assertFalse(out["keep"])
         self.assertNotIn("홍길동", out["note"])
         self.assertIn("NAME_000001", out["note"])
-        copy = out["note"].split("Read ")[1].split(" for ")[0]
-        self.assertEqual((self.root / copy).read_bytes(), b"masked")
+        self.assertEqual(self.copy(out), PNG + b"masked")
 
     def test_a_masked_copy_passes_without_a_second_check(self):
         self.pages = [page(("성명: 홍길동", 10, 900))]
-        self.check(self.block())
+        copy = self.copy(self.check(self.block()))
         self.calls.clear()
-        self.assertEqual(self.check(self.block(b"masked")), {"keep": True})
+        self.assertEqual(self.check(self.block(copy)), {"keep": True})
         self.assertEqual(self.calls, [])
 
     def test_a_clean_block_is_kept(self):
@@ -196,7 +212,7 @@ class CheckBlockTest(MediaCase):
         out = self.check(self.block(b"%PDF-1.4", "application/pdf"))
         self.assertFalse(out["keep"])
         self.assertIn(".pdf for the copy", out["note"])
-        self.assertTrue(self.check(self.block(b"masked", "application/pdf"))["keep"])
+        self.assertTrue(self.check(self.block(self.copy(out), "application/pdf"))["keep"])
 
     def test_a_check_goes_stale_when_a_value_replaces_another(self):
         self.pages = [page(("탁재훈", 10, 900))]
@@ -220,67 +236,82 @@ class CheckBlockTest(MediaCase):
         self.assertEqual(self.check(block), {"keep": False, "note": "전화 PHONE_000001"})
 
 
-class UnsupportedSystemTest(unittest.TestCase):
-    def test_without_local_recognition_the_error_names_the_way_out(self):
-        with mock.patch("deidlib.media.available", return_value=False), self.assertRaises(media.MediaError) as e:
+class CommandTest(unittest.TestCase):
+    def test_each_system_runs_its_own_helper(self):
+        for system, name in (("darwin", "vision.js"), ("win32", "vision.ps1"), ("linux", "vision.py")):
+            with self.subTest(system), mock.patch("sys.platform", system):
+                self.assertEqual(Path(media._command()[-1]).name, name)
+
+    def test_without_a_helper_the_error_names_the_way_out(self):
+        with mock.patch("deidlib.media._command", return_value=["no-such-program"]), self.assertRaises(media.MediaError) as e:
             media._helper("read", "x")
         self.assertIn("DEID_GUARD_IMAGES=allow", str(e.exception))
 
 
-DRAW = """
-ObjC.import('AppKit'); ObjC.import('PDFKit')
-function run([png, pdf]) {
-  const im = $.NSImage.alloc.initWithSize($.NSMakeSize(600, 200)); im.lockFocus
-  $.NSColor.whiteColor.set; $.NSRectFill($.NSMakeRect(0, 0, 600, 200))
-  const a = $.NSDictionary.dictionaryWithObjectForKey($.NSFont.systemFontOfSize(24), $.NSFontAttributeName)
-  $('성명: 홍길동').drawAtPointWithAttributes($.NSMakePoint(20, 130), a)
-  $('Phone 010-1234-5678').drawAtPointWithAttributes($.NSMakePoint(20, 60), a)
-  im.unlockFocus
-  $.NSBitmapImageRep.imageRepWithData(im.TIFFRepresentation).representationUsingTypeProperties(4, $()).writeToFileAtomically(png, true)
-  const d = $.PDFDocument.alloc.init; d.insertPageAtIndex($.PDFPage.alloc.initWithImage(im), 0); d.writeToFile(pdf)
-}
-"""
+def _recognition_works():
+    """Skip where the helper's programs are not installed, but never in the CI jobs that install them."""
+    if os.environ.get("DEID_GUARD_REQUIRE_OCR"):
+        return True
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            media._helper("read", str(FIXTURES / "clean.png"), d)
+        except media.MediaError:
+            return False
+    return True
 
 
-@unittest.skipUnless(media.available(), "needs macOS")
+@unittest.skipUnless(_recognition_works(), "needs this system's text recognition")
 class RealRecognitionTest(unittest.TestCase):
-    def helper(self, script, *args):
-        out = subprocess.run(["osascript", "-l", "JavaScript", str(script), *args], stdout=subprocess.PIPE, check=True)
-        return json.loads(out.stdout.decode("utf-8"))
+    """The system's own helper on drawn files; the same on every system."""
 
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name).resolve()
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+
+    def words(self, path):
+        work = Path(tempfile.mkdtemp(dir=str(self.root)))
+        return [w for p in media._helper("read", str(path), str(work))["pages"] for w in p["words"]]
+
+    def masked(self, name):
+        source = self.root / name
+        source.write_bytes((FIXTURES / name).read_bytes())
+        return source, Path(guard(self.store, self.root, source)["read_path"])
+
+    def test_a_form_is_masked_as_an_image_and_as_a_pdf(self):
+        for name in ("form.png", "form.pdf"):
+            with self.subTest(name):
+                source, out = self.masked(name)
+                seen = self.words(source)
+                self.assertNotEqual(out, source, seen)
+                text = " ".join(w["text"] for w in self.words(out))
+                for secret in ("길동", "1234", "5678"):
+                    self.assertNotIn(secret, text)
+                self.assertIn("Phone", text, seen)
+        self.assertIn("1024", text)  # the second page of the PDF
+
+    def test_a_clean_image_is_read_as_it_is(self):
+        source, out = self.masked("clean.png")
+        self.assertEqual(out, source)
+
+    def test_an_empty_page_is_not_an_error_where_recognition_works(self):
+        self.assertEqual(self.words(FIXTURES / "blank.png"), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "changes the macOS helper")
+class SelfCheckTest(unittest.TestCase):
     def test_recognition_that_reads_nothing_is_an_error_not_a_clean_page(self):
         with tempfile.TemporaryDirectory() as d:
-            blank, broken = Path(d) / "blank.png", Path(d) / "vision.js"
-            subprocess.run(["osascript", "-l", "JavaScript", "-e", DRAW.replace("성명: 홍길동", " ").replace(
-                "Phone 010-1234-5678", " "), str(blank), str(Path(d) / "blank.pdf")], check=True)
-            self.assertEqual(self.helper(media.HELPER, "read", str(blank), d)["pages"][0]["words"], [])
-            source = media.HELPER.read_text(encoding="utf-8")
+            source = (media.NATIVE / "vision.js").read_text(encoding="utf-8")
             self.assertEqual(source.count("const lines = text.results"), 1)
+            broken = Path(d) / "vision.js"
             broken.write_text(source.replace("const lines = text.results", "const lines = $.NSArray.array"), encoding="utf-8")
-            self.assertIn("does not work", self.helper(broken, "read", str(blank), d)["error"])
-
-    def test_a_drawn_form_is_masked_as_an_image_and_as_a_pdf(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d).resolve()
-            png, pdf = root / "form.png", root / "form.pdf"
-            subprocess.run(["osascript", "-l", "JavaScript", "-e", DRAW, str(png), str(pdf)], check=True)
-            store = Store(root)
-            try:
-                for source in (png, pdf):
-                    with self.subTest(source.name):
-                        before = root / ("before-" + source.name)
-                        before.mkdir()
-                        seen = [w for p in media._helper("read", str(source), str(before))["pages"] for w in p["words"]]
-                        out = Path(guard(store, root, source)["read_path"])
-                        self.assertNotEqual(out, source, seen)
-                        work = root / ("again-" + source.name)
-                        work.mkdir()
-                        text = " ".join(w["text"] for p in media._helper("read", str(out), str(work))["pages"] for w in p["words"])
-                        self.assertNotIn("길동", text)
-                        self.assertNotIn("1234", text)
-                        self.assertIn("Phone", text, (source.name, seen))
-            finally:
-                store.close()
+            with mock.patch("deidlib.media._command", return_value=["osascript", "-l", "JavaScript", str(broken)]), \
+                    self.assertRaises(media.MediaError) as e:
+                media._helper("read", str(FIXTURES / "blank.png"), d)
+            self.assertIn("does not work", str(e.exception))
 
 
 if __name__ == "__main__":

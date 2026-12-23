@@ -34,7 +34,7 @@ const DENY_STATE =
 const DENY_ENGINE =
   'deid-guard: the engine runs only through the plugin, so that unmasking always needs the user. ' +
   'Use mcp__deid-guard__apply.'
-const RUNS_ENGINE = /deid\.py|deidlib|native\/vision\.js/
+const RUNS_ENGINE = /deid\.py|deidlib|native[\\/]vision\./
 // Rows a person typed. They pass even when the engine is down, so the user
 // can still talk to Claude about the problem.
 const TYPED_DOORS = new Set(['prompt', 'command'])

@@ -5,9 +5,11 @@
 //     renders each page to <work dir>/page-N.png and prints
 //     {pages: [{image, width, height, words: [{line, start, text, box}], faces: [box]}]}
 //   osascript -l JavaScript vision.js mask <job.json>
-//     job: {out, pages: [{image, boxes}]}; paints the boxes and writes one PNG or PDF
+//     job: {pages: [{image, boxes, out}]}; paints the boxes black and writes each page to its out,
+//     a .png or a baseline RGB .jpg; prints {ok: true}
 //   osascript -l JavaScript vision.js text <file.pdf>
 //     prints {text} from the PDF's text layer
+//   On failure every command prints {error: "<why, and what the user can do>"}.
 //
 // Boxes are [x, y, width, height] in pixels from the bottom left.
 ObjC.import('AppKit')
@@ -139,8 +141,7 @@ function recognise(page) {
 }
 
 function mask(job) {
-  const pdf = isPdf(job.out) ? $.PDFDocument.alloc.init : null
-  job.pages.forEach((page, i) => {
+  job.pages.forEach(page => {
     const source = $.NSBitmapImageRep.imageRepWithContentsOfFile($(page.image))
     if (source.isNil()) throw new Error('could not read a rendered page')
     const width = Number(source.pixelsWide)
@@ -152,13 +153,9 @@ function mask(job) {
       $.NSColor.blackColor.set
       for (const [x, y, w, h] of page.boxes) $.NSRectFill($.NSMakeRect(x, y, w, h))
     })
-    if (!pdf) return write(png(rep), job.out)
-    const jpeg = rep.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $({ NSImageCompressionFactor: 0.7 }))
-    const flat = $.NSImage.alloc.initWithData(jpeg)
-    flat.size = $.NSMakeSize(width / PDF_SCALE, height / PDF_SCALE)
-    pdf.insertPageAtIndex($.PDFPage.alloc.initWithImage(flat), i)
+    const jpeg = /\.jpg$/.test(page.out)
+    write(jpeg ? rep.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $({ NSImageCompressionFactor: 0.7 })) : png(rep), page.out)
   })
-  if (pdf && !pdf.writeToFile($(job.out))) throw new Error('could not write the masked copy')
 }
 
 function run(argv) {

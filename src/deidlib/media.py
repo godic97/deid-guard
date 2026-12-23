@@ -1,12 +1,15 @@
 """Images and PDFs: find personal data by OCR and paint over it, on this machine.
 
-OCR and drawing come from macOS (native/vision.js). Elsewhere nothing here can
-look inside an image, so images are withheld unless DEID_GUARD_IMAGES=allow.
+Each system has a helper in native/ that recognises text and faces and paints
+boxes with what runs there: vision.js on macOS, vision.ps1 on Windows, vision.py
+on Linux. All speak the protocol described in vision.js. Where the helper cannot
+work, images are withheld unless DEID_GUARD_IMAGES=allow.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -24,7 +27,8 @@ from .scrub import Scrubber
 from .store import Store
 
 MEDIA_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".pdf")
-HELPER = Path(__file__).resolve().parent.parent / "native" / "vision.js"
+NATIVE = Path(__file__).resolve().parent.parent / "native"
+PDF_SCALE = 2  # pixels per point the helpers render PDF pages with
 SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "application/pdf": ".pdf"}
 FACE = "FACE"
 _LABEL_END = re.compile(r"[\s:：*]+$")
@@ -45,20 +49,39 @@ def is_pdf(data: bytes) -> bool:
     return b"%PDF-" in data[:1024]
 
 
+def is_one_picture(data: bytes) -> bool:
+    """False for formats that can hold more than the page the helper looked at: GIF, WebP, TIFF, HEIC, PDF."""
+    return data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
+
+
 def allowed_unchecked() -> bool:
     return os.environ.get("DEID_GUARD_IMAGES", "").lower() == "allow"
 
 
+def _command() -> List[str]:
+    """What runs this system's helper."""
+    if sys.platform == "darwin":
+        return ["osascript", "-l", "JavaScript", str(NATIVE / "vision.js")]
+    if sys.platform == "win32":
+        # Windows PowerShell, not pwsh: only it can call the WinRT recogniser.
+        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", str(NATIVE / "vision.ps1")]
+    # OpenCV usually belongs to the system's own Python, which need not be the one running this.
+    python = sys.executable if importlib.util.find_spec("cv2") else "/usr/bin/python3"
+    return [python, "-I", str(NATIVE / "vision.py")]
+
+
 def available() -> bool:
-    return sys.platform == "darwin" and shutil.which("osascript") is not None
+    """Whether the helper can be started; it says itself when a program it needs is missing."""
+    return shutil.which(_command()[0]) is not None
 
 
 def _helper(*args: str) -> Dict:
-    if not available():
-        raise MediaError("this system has no local text recognition deid-guard can use (macOS only), so images and PDFs "
-                         "cannot be checked. The user can set DEID_GUARD_IMAGES=allow to send them unchecked")
-    ran = subprocess.run(["osascript", "-l", "JavaScript", str(HELPER), *args], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, timeout=580)
+    try:
+        ran = subprocess.run([*_command(), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=580)
+    except FileNotFoundError as e:
+        raise MediaError(f"this system has no local text recognition deid-guard can use ({e.filename} is missing), so images "
+                         "and PDFs cannot be checked. The user can set DEID_GUARD_IMAGES=allow to send them unchecked")
     try:
         out = json.loads(ran.stdout.decode("utf-8"))
     except ValueError:
@@ -195,8 +218,9 @@ class Masked(NamedTuple):
 def mask_file(store: Store, fid: str, source: Path, out: Path) -> Masked:
     """Write a masked copy of an image or PDF to out and say what it hides.
 
-    A clean image gets no copy. A PDF always does: OCR sees the page, not the
-    hidden text, comments, form values and metadata the file may hold.
+    A clean PNG or JPEG gets no copy. Anything else always does: OCR sees one
+    drawn page, not the other frames, hidden text, comments, form values and
+    metadata the file may hold.
     """
     work = Path(tempfile.mkdtemp(prefix="media-", dir=str(store.dir / "state")))
     try:
@@ -214,18 +238,46 @@ def mask_file(store: Store, fid: str, source: Path, out: Path) -> Masked:
         store.commit()
         generation, scrubber = store.generation(), Scrubber(store)
         found = [_page_findings(store, scrubber, page, learned) for page in pages]
-        copy = pdf or any(found)
+        copy = pdf or not is_one_picture(data) or any(found)
         tokens = [t for page in found for _, t in page]
         if copy:
             out.parent.mkdir(parents=True, exist_ok=True)
+            to_pdf = out.suffix.lower() == ".pdf"
+            painted = [work / f"masked-{i}.jpg" if to_pdf else out for i in range(len(pages))]
             job = work / "job.json"
-            job.write_text(json.dumps({"out": str(out), "pages": [
-                {"image": p["image"], "boxes": [b for b, _ in boxes]} for p, boxes in zip(pages, found)]}), encoding="utf-8")
+            job.write_text(json.dumps({"pages": [
+                {"image": p["image"], "boxes": [b for b, _ in boxes], "out": str(o)}
+                for p, boxes, o in zip(pages, found, painted)]}), encoding="utf-8")
             _helper("mask", str(job))
+            if to_pdf:
+                write_pdf(out, [(o.read_bytes(), p["width"], p["height"]) for p, o in zip(pages, painted)])
         store.mark_clean(_digest(out.read_bytes() if copy else data, generation))
         return Masked(copy, list(dict.fromkeys(tokens)), generation)
     finally:
         shutil.rmtree(str(work), ignore_errors=True)
+
+
+def write_pdf(out: Path, pages: List[Tuple[bytes, int, int]]) -> None:
+    """A PDF that holds nothing but one JPEG per page, given as (bytes, width, height) in pixels."""
+    kids = " ".join(f"{3 + 3 * i} 0 R" for i in range(len(pages)))
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode()]
+    for i, (jpeg, width, height) in enumerate(pages):
+        w, h, first = width / PDF_SCALE, height / PDF_SCALE, 3 + 3 * i
+        draw = f"q {w} 0 0 {h} 0 0 cm /Im Do Q".encode()
+        objects += [
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents {first + 1} 0 R "
+            f"/Resources << /XObject << /Im {first + 2} 0 R >> >> >>".encode(),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(draw), draw),
+            f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB "
+            f"/BitsPerComponent 8 /Filter /DCTDecode /Length {len(jpeg)} >>\nstream\n".encode() + jpeg + b"\nendstream",
+        ]
+    data, offsets = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n", []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    table = b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out.write_bytes(data + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+                    % (len(objects) + 1, table, len(objects) + 1, len(data)))
 
 
 def copy_path(root: Path, rel: str) -> Path:
